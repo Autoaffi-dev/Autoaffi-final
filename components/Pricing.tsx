@@ -25,7 +25,7 @@ export default function Pricing() {
 
       {/* ✅ Din “fee text” tillbaka i min version (globalt, diskret) */}
       <p className="text-center text-slate-500 text-xs mb-14 max-w-2xl mx-auto">
-        We cover payment processing — a small 3% fee is added to subscriptions to handle transaction costs.
+        Checkout charges these monthly prices. We cover payment processing.
       </p>
 
       <div className="grid md:grid-cols-3 gap-8 max-w-6xl mx-auto">
@@ -39,12 +39,7 @@ export default function Pricing() {
         >
           <div>
             <h3 className="text-2xl font-bold mb-2 text-yellow-400">Basic</h3>
-            <p className="text-4xl font-extrabold">$9/mo</p>
-
-            {/* ✅ Din fee-rad under Basic (liten, som på bilden) */}
-            <p className="mt-2 text-xs text-slate-500">
-              We cover transaction fees with 3% on all our subscriptions.
-            </p>
+            <p className="text-4xl font-extrabold mb-6">$9/mo</p>
 
             <ul className="mt-6 space-y-3 text-slate-300 text-sm mb-8">
               <li>✔ Access to commissionable product offers (curated)</li>

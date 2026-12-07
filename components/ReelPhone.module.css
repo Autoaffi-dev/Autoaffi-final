@@ -1,0 +1,88 @@
+.device {
+  position: absolute;
+  z-index: 1;
+  left: 5%;
+  top: 50%;
+  width: 43%;
+  aspect-ratio: 1 / 2.02;
+  box-sizing: border-box;
+  padding: 1%;
+  border-radius: 14% / 7%;
+  transform: translateY(-50%) perspective(1000px) rotateY(-9deg) rotateZ(6deg);
+  background: linear-gradient(118deg, #17120d, #9d742d 12%, #302819 18%, #0c0d0f 32%, #171614 68%, #926826 82%, #efbd5b 85%, #2b2114 90%);
+  box-shadow: inset 0 0 0 1px #70552d, 2px 0 #30261a, 4px 1px #745324, 6px 2px #40362b, 10px 15px 25px #0007;
+}
+.device::after {
+  content: "";
+  position: absolute;
+  right: -2.2%;
+  top: 29%;
+  width: 1.4%;
+  height: 12%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #51483a, #ad8038, #584c3d);
+}
+.glass {
+  height: 100%;
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 1%;
+  border-radius: inherit;
+  background: linear-gradient(155deg, #151618, #070809 28%, #101113);
+}
+.island {
+  position: absolute;
+  top: 1.4%;
+  left: 37%;
+  width: 26%;
+  height: 3.2%;
+  border-radius: 99px;
+  background: #020203;
+  box-shadow: inset 0 1px 2px #313238;
+}
+.island::after {
+  content: "";
+  position: absolute;
+  right: 12%;
+  top: 24%;
+  height: 50%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #394456, #0d111a 65%);
+}
+.display { position: relative; aspect-ratio: 512 / 910; background: #090b10; }
+.display video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.play span {
+  display: grid;
+  place-items: center;
+  width: clamp(44px, 4vw, 64px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: #fff;
+  background: #080b12ba;
+  border: 2px solid #f5d894;
+  font-size: 20px;
+}
+.play:focus-visible span { outline: 3px solid white; outline-offset: 3px; }
+@media (max-width: 899px) {
+  .device {
+    position: relative;
+    inset: auto;
+    width: min(84%, 295px);
+    margin: 8px auto 16px;
+    padding: 4px;
+    transform: none;
+  }
+}
