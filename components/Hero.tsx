@@ -1,80 +1,87 @@
-"use client";
-
-import { motion } from "framer-motion";
+import Image from "next/image";
+import ReelPhone from "./ReelPhone";
 import Link from "next/link";
+import s from "./HomeIntro.module.css";
 
 export default function Hero() {
-return (
-<section className="relative flex items-center justify-center min-h-screen overflow-hidden bg-black text-white">
-{/* Bakgrundsvideo */}
-<video
-src="/media/hero.mp4"
-autoPlay
-loop
-muted
-playsInline
-className="absolute inset-0 w-full h-full object-cover brightness-75"
-/>
+  return (
+    <section className={s.hero} aria-labelledby="home-title">
+      <div className={s.copy}>
+        <h1 id="home-title">
+          Turn Autoaffi into your{" "}
+          <span>always-on affiliate engine.</span>
+        </h1>
 
-{/* Överlägg för kontrast */}
-<div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/40 to-black/70" />
+        <p>
+          Find offers, create posts and Reels, and follow your tracked links in
+          one place.
+        </p>
 
-{/* Innehåll */}
-<div className="relative z-10 max-w-4xl px-6 text-center">
-<motion.h1
-initial={{ opacity: 0, y: 30 }}
-animate={{ opacity: 1, y: 0 }}
-transition={{ duration: 0.8, ease: "easeOut" }}
-className="text-4xl md:text-5xl lg:text-6xl font-extrabold leading-tight mb-6"
->
-Turn{" "}
-<span className="text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 via-amber-300 to-yellow-500">
-Autoaffi
-</span>{" "}
-into your always-on affiliate engine.
-</motion.h1>
+        <div className={s.actions}>
+          <Link href="/login">
+            Get Started <span aria-hidden="true">→</span>
+          </Link>
+          <a href="#reel-preview">View preview</a>
+        </div>
+      </div>
 
-<motion.p
-initial={{ opacity: 0, y: 20 }}
-animate={{ opacity: 1, y: 0 }}
-transition={{ delay: 0.15, duration: 0.7 }}
-className="text-base md:text-lg text-slate-200 mb-8"
->
-Connect your affiliate links, AI tools and social platforms in one
-place. Autoaffi helps you grow recurring income while you keep full
-control over your brand and content.
-</motion.p>
+      <div
+        id="reel-preview"
+        className={s.scene}
+        tabIndex={-1}
+        role="group"
+        aria-label="Reel preview"
+      >
+        <ReelPhone />
 
-<motion.div
-initial={{ opacity: 0, y: 20 }}
-animate={{ opacity: 1, y: 0 }}
-transition={{ delay: 0.3, duration: 0.7 }}
-className="flex flex-wrap justify-center gap-4"
->
-<Link
-href="/login"
-className="inline-flex items-center justify-center rounded-full bg-yellow-400 px-6 py-3 text-sm font-semibold text-slate-900 shadow-[0_18px_40px_rgba(250,204,21,0.45)] hover:bg-yellow-300 transition"
->
-Get Started
-</Link>
+        <div className={s.cards}>
+          <div className={s.card}>
+            <strong>
+              <b aria-hidden="true">◆</b> Saved offer
+            </strong>
 
-<Link
-href="/login/dashboard"
-className="inline-flex items-center justify-center rounded-full border border-slate-300/30 px-6 py-3 text-sm font-medium text-white hover:bg-white/10 transition"
->
-View Dashboard Demo ↗
-</Link>
-</motion.div>
+            <div className={s.details}>
+              <Image
+                src="/media/headphones.png"
+                alt=""
+                width={80}
+                height={80}
+              />
+              <span className={s.offerName}>Studio headphones</span>
+            </div>
+          </div>
 
-<motion.p
-initial={{ opacity: 0, y: 10 }}
-animate={{ opacity: 1, y: 0 }}
-transition={{ delay: 0.45, duration: 0.7 }}
-className="mt-8 text-[11px] text-slate-400"
->
-No auto-DMs. No spam. Just structured automation around your content.
-</motion.p>
-</div>
-</section>
-);
+          <div className={s.card}>
+            <strong>
+              <b aria-hidden="true">↗</b> Tracked link
+            </strong>
+
+            <div className={s.clickStats}>
+              <span>
+                <strong>1,482</strong> clicks
+              </span>
+
+              <svg
+                viewBox="0 0 64 28"
+                aria-hidden="true"
+                focusable="false"
+                fill="currentColor"
+              >
+                {[7, 11, 16, 20, 25].map((h, i) => (
+                  <rect
+                    key={h}
+                    x={12 + i * 9}
+                    y={27 - h}
+                    width="6"
+                    height={h}
+                    rx="2"
+                  />
+                ))}
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }
