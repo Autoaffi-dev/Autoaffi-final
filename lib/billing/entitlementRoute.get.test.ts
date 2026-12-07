@@ -14,7 +14,7 @@ import { TEST_ACCESS_COLUMNS } from "./testAccess";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
 const USER_B = "22222222-2222-4222-8222-222222222222";
-const FUTURE = "2026-12-01T00:00:00.000Z";
+const FUTURE = "2027-06-01T00:00:00.000Z";
 
 type Query = {
   table: string;
