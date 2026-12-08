@@ -25,7 +25,7 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.doesNotMatch(page, /Autoaffi scans/);
     assert.doesNotMatch(page, /notify you automatically/);
     assert.match(page, /href="\/login\/dashboard\/smart-suggestions"/);
-    assert.match(page, /href="\/login\/dashboard\/network"/);
+    assert.doesNotMatch(page, /href="\/login\/dashboard\/network"/);
   });
 
   it("shows empty Smart Suggestions and no invented profiles or groups", () => {

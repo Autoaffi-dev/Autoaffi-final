@@ -32,21 +32,6 @@ export default function ViralHeadsUpPage() {
             </Link>
           </div>
         </section>
-
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.6 }}
-          className="text-center"
-        >
-          <Link
-            href="/login/dashboard/network"
-            className="inline-block rounded-full bg-yellow-400 text-slate-900 font-semibold px-5 py-2 hover:brightness-110 transition"
-          >
-            Join Community Boost →
-          </Link>
-        </motion.div>
       </div>
     </main>
   );
