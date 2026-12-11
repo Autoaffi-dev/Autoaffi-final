@@ -26,6 +26,12 @@ import SpotlightHighlight from "./_components/SpotlightHighlight";
 import { useEntitlementView } from "./_components/useEntitlementView";
 import { cardForceLocked, effectiveCardPlan } from "@/lib/billing/entitlementView";
 import { countConnectedSocialAccounts } from "@/lib/dashboard/accountCounts";
+import {
+  readWelcomeFinished,
+  welcomeAfterReload,
+  welcomeSpokenAfterPlayback,
+  withWelcomeFinished,
+} from "@/lib/dashboard/welcomeSpeech";
 
 // TYPES
 type Plan = "basic" | "pro" | "elite";
@@ -105,6 +111,10 @@ function markSpoken(stage: TourStage) {
 function hasSpoken(stage: TourStage) {
   const map = safeReadSpoken();
   return !!map[`stage::${stage}`];
+}
+
+function hasWelcomeFinished() {
+  return readWelcomeFinished(safeReadSpoken());
 }
 
 function clearSpoken() {
@@ -237,11 +247,17 @@ export default function DashboardPage() {
     }, 20000);
   }
 
-  function handleSpeechFinished() {
-    if (welcomeGateRef.current !== "playing") return;
+  function handleSpeechFinished(completedFully: boolean) {
     if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    const heard = welcomeSpokenAfterPlayback({
+      alreadySpoken: false,
+      gate: welcomeGateRef.current,
+      completedFully,
+    });
+    if (!heard) return;
     clearWelcomeTimer();
     welcomeGateRef.current = "done";
+    safeWriteSpoken(withWelcomeFinished(safeReadSpoken()));
     releaseQueuedSpeech();
   }
 
@@ -268,6 +284,7 @@ export default function DashboardPage() {
   }
 
   function replayWelcome() {
+    if (!welcomeAfterReload(hasWelcomeFinished()).canTap) return;
     if (welcomeGateRef.current === "playing") return;
     welcomeGateRef.current = "requested";
     setWelcomeNeedsTap(false);
@@ -545,8 +562,11 @@ export default function DashboardPage() {
     if (lastStageRef.current === tourStage) return;
     lastStageRef.current = tourStage;
 
-    // already spoken in this onboarding run? then do nothing
-    if (hasSpoken(tourStage)) return;
+    if (tourStage === "welcome") {
+      if (!welcomeAfterReload(hasWelcomeFinished()).autoplay) return;
+    } else if (hasSpoken(tourStage)) {
+      return;
+    }
 
     const msg = getStageMessage(tourStage);
     if (!msg) return;
@@ -558,14 +578,14 @@ export default function DashboardPage() {
         setWelcomeNeedsTap(false);
         speak(msg);
         armWelcomeMissTimer();
-      } else {
-        if (welcomeGateRef.current === "requested") {
-          clearWelcomeTimer();
-          welcomeGateRef.current = "missed";
-          setWelcomeNeedsTap(false);
-        }
-        speak(msg);
+        return;
       }
+      if (welcomeGateRef.current === "requested") {
+        clearWelcomeTimer();
+        welcomeGateRef.current = "missed";
+        setWelcomeNeedsTap(false);
+      }
+      speak(msg);
       markSpoken(tourStage);
     }, 80);
   }, [booted, tourStage]);
@@ -665,9 +685,9 @@ export default function DashboardPage() {
           speechKey={speechKey}
           onStart={handleSpeechStarted}
           onFailed={handleSpeechFailed}
-          onDone={() => {
+          onDone={(completedFully) => {
             setSpeaking(false);
-            handleSpeechFinished();
+            handleSpeechFinished(completedFully);
           }}
         />
       )}

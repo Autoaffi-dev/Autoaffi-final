@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { nextSpeechStep } from "@/lib/dashboard/speechQueue";
 
 type AISpeechProps = {
   text: string;
@@ -9,8 +10,8 @@ type AISpeechProps = {
   // ✅ force re-speak when this changes
   speechKey?: string;
 
-  // ✅ called when ALL chunks finished
-  onDone?: () => void;
+  /** Called with true only after every chunk has received onend. */
+  onDone?: (completedFully: boolean) => void;
   onStart?: () => void;
   onFailed?: () => void;
 };
@@ -128,20 +129,28 @@ export default function AISpeech({ text, play, speechKey, onDone, onStart, onFai
       queueStarted = true;
 
       const voice = pickVoice(synth);
-      let idx = 0;
-      let started = false;
+      let endedCount = 0;
+      let settled = false;
+
+      const finishRun = () => {
+        if (settled || cancelledRef.current) return;
+        if (speakingRunIdRef.current !== runId) return;
+        settled = true;
+        onDoneRef.current?.(true);
+      };
+
+      const failRun = () => {
+        if (settled || cancelledRef.current) return;
+        if (speakingRunIdRef.current !== runId) return;
+        settled = true;
+        onFailedRef.current?.();
+      };
 
       const speakNext = () => {
-        if (cancelledRef.current) return;
+        if (settled || cancelledRef.current) return;
         if (speakingRunIdRef.current !== runId) return;
 
-        // finished all chunks
-        if (idx >= chunks.length) {
-          onDoneRef.current?.();
-          return;
-        }
-
-        const utter = new SpeechSynthesisUtterance(chunks[idx]);
+        const utter = new SpeechSynthesisUtterance(chunks[endedCount]);
         if (voice) utter.voice = voice;
 
         // Premium settings (dina)
@@ -150,35 +159,52 @@ export default function AISpeech({ text, play, speechKey, onDone, onStart, onFai
         utter.volume = 1;
 
         utter.onstart = () => {
-          started = true;
           onStartRef.current?.();
         };
 
         utter.onend = () => {
-          if (cancelledRef.current) return;
+          if (settled || cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
-          idx += 1;
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "onend",
+          });
+          if (step === "failed") {
+            failRun();
+            return;
+          }
+          endedCount += 1;
+          if (step === "done") {
+            finishRun();
+            return;
+          }
           // tiny delay helps Safari chain reliably
           window.setTimeout(speakNext, 35);
         };
 
         utter.onerror = (event) => {
-          if (cancelledRef.current) return;
+          if (settled || cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
           const reason = (event as SpeechSynthesisErrorEvent).error;
           if (reason === "interrupted" || reason === "canceled") return;
-          if (!started) onFailedRef.current?.();
-          // skip this chunk and continue
-          idx += 1;
-          window.setTimeout(speakNext, 35);
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "onerror",
+          });
+          if (step === "failed") failRun();
         };
 
         try {
           synth.speak(utter);
         } catch {
-          // fail safe: move on
-          idx += 1;
-          window.setTimeout(speakNext, 35);
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "speak-threw",
+          });
+          if (step === "failed") failRun();
         }
       };
 
