@@ -14,6 +14,10 @@ interface DashboardCardProps {
   points?: string[];
   comingSoon?: boolean;
   forceLocked?: boolean;
+  /** loading and read errors are not an upgrade prompt */
+  accessNotice?: "loading" | "error" | null;
+  /** The destination stays closed even after an upgrade. */
+  inactive?: boolean;
 }
 
 export default function DashboardCard({
@@ -26,14 +30,19 @@ export default function DashboardCard({
   points = [],
   comingSoon = false,
   forceLocked = false,
+  accessNotice = null,
+  inactive = false,
 }: DashboardCardProps) {
   // 🔐 LÅST-LOGIK (helt typesafe)
   // - Basic kan inte öppna Pro
   // - Bara Elite kan öppna Elite
-  const locked =
+  const planLocked =
     forceLocked ||
     (minPlan === "pro" && plan === "basic") ||
     (minPlan === "elite" && (plan === "basic" || plan === "pro"));
+  const locked = comingSoon || planLocked || accessNotice !== null;
+  const showUpgrade = planLocked && !comingSoon && !inactive && accessNotice === null;
+  const showInactive = inactive && !comingSoon && accessNotice === null;
 
   // Text som visar krav-plan
   const planLabel =
@@ -97,7 +106,21 @@ export default function DashboardCard({
       )}
 
       {/* Låst-label längst ner */}
-      {locked && (
+      {accessNotice === "loading" && !comingSoon && (
+        <p className="mt-auto pt-2 text-[11px] text-slate-500">Checking your access</p>
+      )}
+
+      {accessNotice === "error" && !comingSoon && (
+        <p className="mt-auto pt-2 text-[11px] text-slate-500">
+          Your access could not be loaded
+        </p>
+      )}
+
+      {showInactive && (
+        <p className="mt-auto pt-2 text-[11px] text-slate-500">Payout tracking is not active.</p>
+      )}
+
+      {showUpgrade && (
         <p className="mt-auto pt-2 text-[11px] text-slate-500">
           Upgrade to <span className="font-semibold">{minPlan}</span> to unlock this.
         </p>

@@ -64,7 +64,7 @@ export function testStatusLabel(plan: EntitlementPlan): string | null {
 
 export function entitlementLabel(view: EntitlementView): string {
   if (view.status === "loading") return "Loading";
-  if (view.status === "error") return "Unavailable";
+  if (view.status === "error") return "Access could not be loaded";
   const test = testStatusLabel(view.testPlan);
   if (view.paidPlan === "none" && !test) return "No plan";
   if (!test) return paidStatusLabel(view.paidPlan);

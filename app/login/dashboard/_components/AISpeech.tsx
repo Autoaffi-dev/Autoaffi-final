@@ -11,6 +11,8 @@ type AISpeechProps = {
 
   // ✅ called when ALL chunks finished
   onDone?: () => void;
+  onStart?: () => void;
+  onFailed?: () => void;
 };
 
 function pickVoice(synth: SpeechSynthesis) {
@@ -67,8 +69,14 @@ function chunkText(raw: string, maxLen = 160) {
   return out;
 }
 
-export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProps) {
+export default function AISpeech({ text, play, speechKey, onDone, onStart, onFailed }: AISpeechProps) {
   const cancelledRef = useRef(false);
+  const onDoneRef = useRef(onDone);
+  const onStartRef = useRef(onStart);
+  const onFailedRef = useRef(onFailed);
+  onDoneRef.current = onDone;
+  onStartRef.current = onStart;
+  onFailedRef.current = onFailed;
 
   // ✅ Anti-loop guards
   const lastStartedKeyRef = useRef<string>("");      // do not restart same speechKey
@@ -111,13 +119,17 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
     const chunks = chunkText(text, 160);
     if (chunks.length === 0) return;
 
+    let queueStarted = false;
     const speakQueue = () => {
+      if (queueStarted) return;
       // only latest run can speak
       if (cancelledRef.current) return;
       if (speakingRunIdRef.current !== runId) return;
+      queueStarted = true;
 
       const voice = pickVoice(synth);
       let idx = 0;
+      let started = false;
 
       const speakNext = () => {
         if (cancelledRef.current) return;
@@ -125,7 +137,7 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
 
         // finished all chunks
         if (idx >= chunks.length) {
-          onDone?.();
+          onDoneRef.current?.();
           return;
         }
 
@@ -137,6 +149,11 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
         utter.pitch = 1.15;
         utter.volume = 1;
 
+        utter.onstart = () => {
+          started = true;
+          onStartRef.current?.();
+        };
+
         utter.onend = () => {
           if (cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
@@ -145,9 +162,12 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
           window.setTimeout(speakNext, 35);
         };
 
-        utter.onerror = () => {
+        utter.onerror = (event) => {
           if (cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
+          const reason = (event as SpeechSynthesisErrorEvent).error;
+          if (reason === "interrupted" || reason === "canceled") return;
+          if (!started) onFailedRef.current?.();
           // skip this chunk and continue
           idx += 1;
           window.setTimeout(speakNext, 35);
@@ -212,7 +232,7 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
       } catch {}
       voicesHandlerRef.current = null;
     };
-  }, [play, text, speechKey, onDone]);
+  }, [play, text, speechKey]);
 
   return null;
 }

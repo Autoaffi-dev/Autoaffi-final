@@ -25,6 +25,17 @@ export async function GET(req: Request) {
 
     const url = new URL(req.url);
 
+    if (url.searchParams.get("total") === "1") {
+      const { count, error: countError } = await supabaseAdmin
+        .from("user_offers")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId);
+      if (countError || typeof count !== "number") {
+        throw new Error(countError?.message || "Failed to count offers");
+      }
+      return jsonNoStore({ ok: true, count });
+    }
+
     const limit = Math.max(
       1,
       Math.min(Number(url.searchParams.get("limit") || 200), 500)

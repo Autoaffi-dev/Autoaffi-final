@@ -169,6 +169,8 @@ export default function LeadEngineCard() {
   const [scanResult, setScanResult] = useState<ManualScanResult | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showLatest, setShowLatest] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
 
   const stats = useMemo(() => {
     return {
@@ -354,13 +356,51 @@ export default function LeadEngineCard() {
             >
               {refreshing ? "Refreshing..." : "Refresh"}
             </button>
+
+            {!loading && !error && signals.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowLatest((open) => !open)}
+                className="rounded-full border border-yellow-400/40 bg-yellow-400 px-3 py-1 text-[11px] font-semibold text-slate-900 hover:brightness-110"
+              >
+                {showLatest ? "Hide latest signals" : "View latest signals"}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowScanner(true);
+                window.setTimeout(() => {
+                  document.getElementById("lead-scanner")?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                }, 50);
+              }}
+              className="rounded-full border border-white/15 px-3 py-1 text-[11px] font-semibold text-slate-100 hover:bg-white/5"
+            >
+              Scan
+            </button>
           </div>
         </div>
 
+        <p className="mt-4 text-sm text-slate-300">
+          {loading
+            ? "Loading the latest lead signals..."
+            : error
+              ? "Lead signals could not be loaded."
+              : signals.length === 0
+                ? "No latest lead signals."
+                : `${signals.length} latest signal${signals.length === 1 ? "" : "s"}. This list shows the latest signals, not every signal.`}
+        </p>
+
+        {showLatest ? (
+        <>
         <div className="mt-4 grid gap-2 sm:grid-cols-4">
           <div className="rounded-xl border border-white/10 bg-slate-950/35 p-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">
-              Total
+              Latest
             </p>
             <p className="mt-1 text-lg font-semibold text-slate-100">
               {stats.total}
@@ -604,9 +644,16 @@ export default function LeadEngineCard() {
             })
           )}
         </div>
+        </>
+        ) : null}
       </div>
 
-      <div className="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 shadow-[0_18px_40px_rgba(0,0,0,0.7)]">
+      <div
+        id="lead-scanner"
+        className={`rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 shadow-[0_18px_40px_rgba(0,0,0,0.7)] ${
+          showScanner ? "" : "hidden"
+        }`}
+      >
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="text-xs uppercase tracking-[0.22em] text-yellow-300">

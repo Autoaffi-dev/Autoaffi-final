@@ -5,7 +5,6 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import {
   CalendarDays,
-  CheckCircle2,
   ChevronRight,
   Mail,
   Settings2,
@@ -28,12 +27,6 @@ function cn(...values: Array<string | false | null | undefined>) {
 export default function SettingsPage() {
   const [frequency, setFrequency] = useState<Frequency>("manual");
   const [includeWeekends, setIncludeWeekends] = useState(true);
-  const [saved, setSaved] = useState(false);
-
-  const handleSave = () => {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -149,11 +142,10 @@ export default function SettingsPage() {
               Posting preferences
             </div>
             <h2 className="mt-2 text-xl font-semibold text-white">
-              Auto-posting Settings (Elite)
+              Temporary posting choices
             </h2>
             <p className="mt-2 text-sm leading-6 text-slate-400">
-              Decide how aggressive Autoaffi should be with scheduling and
-              planning content across connected social accounts.
+              These controls are temporary. Autoaffi does not schedule posts from them.
             </p>
           </div>
 
@@ -163,7 +155,7 @@ export default function SettingsPage() {
             </div>
 
             <p className="mb-4 text-sm leading-6 text-slate-400">
-              How often should Autoaffi schedule posts for you?
+              A frequency selected here is not applied to your account.
             </p>
 
             <div className="grid gap-2 md:grid-cols-2">
@@ -195,27 +187,9 @@ export default function SettingsPage() {
             </label>
 
             <p className="mt-4 text-xs leading-6 text-slate-500">
-              Autoaffi will always let you review posts before publishing unless
-              you explicitly enable stronger automation later. For now, this is a
-              planning setting.
+              These choices stay on this page only. They are not saved to your account
+              and disappear when you leave.
             </p>
-
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={handleSave}
-                className="inline-flex items-center rounded-full bg-yellow-400 px-5 py-2.5 text-sm font-semibold text-slate-900 transition hover:brightness-110"
-              >
-                Save preferences
-              </button>
-
-              {saved && (
-                <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Preferences saved
-                </div>
-              )}
-            </div>
           </div>
         </motion.section>
       </div>

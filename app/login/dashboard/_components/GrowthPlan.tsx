@@ -4,8 +4,10 @@ import React from "react";
 
 interface GrowthPlanProps {
   creatorMode: "beginner" | "consistent" | "growth" | null;
-  startStepsCompleted: number;
-  markStepCompleted: (step: number) => void;
+  socialReady: boolean;
+  socialCount: number;
+  offersReady: boolean;
+  offersCount: number;
 
   // ✅ Tour 2 (Advanced)
   showContinueTour?: boolean;
@@ -17,8 +19,10 @@ interface GrowthPlanProps {
 
 export default function GrowthPlan({
   creatorMode,
-  startStepsCompleted,
-  markStepCompleted,
+  socialReady,
+  socialCount,
+  offersReady,
+  offersCount,
   showContinueTour = false,
   onContinueTour,
   onStepNavigate,
@@ -46,9 +50,13 @@ export default function GrowthPlan({
     },
   ];
 
-  function handleStepClick(stepId: 1 | 2 | 3) {
-    markStepCompleted(stepId);
+  function stepIsDone(stepId: 1 | 2 | 3) {
+    if (stepId === 1) return socialReady && socialCount > 0;
+    if (stepId === 2) return offersReady && offersCount > 0;
+    return false;
+  }
 
+  function handleStepClick(stepId: 1 | 2 | 3) {
     if (onStepNavigate) onStepNavigate(stepId);
   }
 
@@ -89,7 +97,7 @@ export default function GrowthPlan({
 
         <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           {steps.map((step) => {
-            const completed = startStepsCompleted >= step.id;
+            const completed = stepIsDone(step.id);
 
             return (
               <button
@@ -126,6 +134,11 @@ export default function GrowthPlan({
                 </p>
 
                 <p className="mt-1 text-[12px] text-slate-400">{step.text}</p>
+                {step.id === 3 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Opens Posts. This step is not marked complete until a created post can be verified.
+                  </p>
+                )}
 
                 {completed && (
                   <p className="mt-1 text-[11px] font-medium text-emerald-400">
@@ -137,27 +150,6 @@ export default function GrowthPlan({
           })}
         </div>
 
-        <div className="mb-1">
-          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-emerald-400 transition-all duration-700"
-              style={{
-                width:
-                  startStepsCompleted === 0
-                    ? "0%"
-                    : startStepsCompleted === 1
-                    ? "33%"
-                    : startStepsCompleted === 2
-                    ? "66%"
-                    : "100%",
-              }}
-            />
-          </div>
-
-          <p className="mt-2 text-[11px] text-slate-400">
-            {startStepsCompleted}/3 steps completed
-          </p>
-        </div>
       </section>
     </div>
   );

@@ -11,8 +11,6 @@ export interface PlanStripProps {
 export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
   const [billingMessage, setBillingMessage] = useState("");
   const label = entitlementLabel(view);
-  const paying = view.status === "ready" && view.paidPlan !== "none";
-  const showUpgrade = view.status === "ready" && paying && view.paidPlan !== "elite" && view.effectivePlan !== "elite";
 
   async function openBilling() {
     setBillingMessage("");
@@ -52,11 +50,6 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
               </span>
             ) : null}
 
-            {showUpgrade && (
-              <span className="text-[11px] text-slate-400">
-                Upgrade to unlock Elite Engines & advanced automation.
-              </span>
-            )}
           </div>
 
           {beginnerHoursLeft !== null && beginnerHoursLeft > 0 && (
@@ -77,11 +70,6 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
           </button>
           {billingMessage ? <span className="text-slate-400">{billingMessage}</span> : null}
 
-          {showUpgrade && (
-            <button className="rounded-full bg-emerald-500 px-3 py-1 font-semibold text-black hover:bg-emerald-400">
-              See Elite benefits
-            </button>
-          )}
         </div>
       </div>
     </section>

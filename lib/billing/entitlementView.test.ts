@@ -22,7 +22,7 @@ function ready(
 describe("entitlement view", () => {
   it("keeps loading, errors, and unpaid access distinct from a paid Basic plan", () => {
     assert.equal(entitlementLabel({ status: "loading" }), "Loading");
-    assert.equal(entitlementLabel({ status: "error" }), "Unavailable");
+    assert.equal(entitlementLabel({ status: "error" }), "Access could not be loaded");
     assert.equal(entitlementLabel(ready("none")), "No plan");
     assert.equal(entitlementLabel(ready("basic")), "Basic");
     assert.equal(entitlementLabel(ready("none", "elite", "elite")), "No paid plan · Elite test");

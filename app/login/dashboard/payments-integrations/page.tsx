@@ -69,10 +69,13 @@ className="space-y-3"
 Payments & Integrations
 </h1>
 <p className="max-w-2xl text-sm md:text-base text-slate-600">
-Review connected payment systems, network integrations and transaction
-activity. Autoaffi automatically syncs balances daily.
+The names, dates and amounts on this page are example data, not your account.
 </p>
 </motion.header>
+
+<p className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950">
+Example data. The names, dates and amounts below are samples, not your account.
+</p>
 
 {/* Integrations */}
 <Card className="border-slate-200 shadow-sm">

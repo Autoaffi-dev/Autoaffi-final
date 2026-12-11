@@ -31,9 +31,6 @@ export default function OnboardingFlow({
   // 1) WELCOME → PERSONA
   // ---------------------------------------------
   function handleWelcomeContinue() {
-    setAiMessage(
-      "Perfect. First we choose your creator style — then I’ll show you your first 3 steps so you get momentum fast."
-    );
     setTourStage("persona");
   }
 

@@ -25,6 +25,7 @@ import AISpeech from "./_components/AISpeech";
 import SpotlightHighlight from "./_components/SpotlightHighlight";
 import { useEntitlementView } from "./_components/useEntitlementView";
 import { cardForceLocked, effectiveCardPlan } from "@/lib/billing/entitlementView";
+import { countConnectedSocialAccounts } from "@/lib/dashboard/accountCounts";
 
 // TYPES
 type Plan = "basic" | "pro" | "elite";
@@ -136,11 +137,18 @@ export default function DashboardPage() {
 
   // ✅ block any speech during navigation clicks (Step 1/2/3)
   const suppressSpeechRef = useRef(false);
+  const welcomeGateRef = useRef<"idle" | "requested" | "playing" | "missed" | "done">("idle");
+  const queuedAfterWelcomeRef = useRef<string | null>(null);
+  const welcomeMissTimerRef = useRef<number | null>(null);
+  const aiMessageRef = useRef("");
 
   const entitlement = useEntitlementView();
   const featurePlan = effectiveCardPlan(entitlement);
   const cardPlan: Plan = featurePlan ?? "basic";
-  const lockPaidCards = cardForceLocked(entitlement, false);
+  const accessNotice =
+    entitlement.status === "loading" ? "loading" : entitlement.status === "error" ? "error" : null;
+  const lockPaidCards = entitlement.status === "ready" && cardForceLocked(entitlement, false);
+  const canOpenBasic = featurePlan !== null;
 
   // STATE
   const [creatorMode, setCreatorMode] = useState<CreatorMode>(null);
@@ -150,9 +158,35 @@ export default function DashboardPage() {
   const [heroIntro, setHeroIntro] = useState(false);
 
   const [beginnerUntil, setBeginnerUntil] = useState<number | null>(null);
-  const [startStepsCompleted, setStartStepsCompleted] = useState(0);
 
   const [showRecommendations, setShowRecommendations] = useState(false);
+  const [welcomeNeedsTap, setWelcomeNeedsTap] = useState(false);
+  const [socialCount, setSocialCount] = useState<{ status: "loading" | "ready" | "error"; count: number }>({
+    status: "loading",
+    count: 0,
+  });
+  const [offerCount, setOfferCount] = useState<{ status: "loading" | "ready" | "error"; count: number }>({
+    status: "loading",
+    count: 0,
+  });
+
+  const nextAction =
+    offerCount.status === "ready" && canOpenBasic
+      ? offerCount.count === 0
+        ? { href: "/login/dashboard/affiliate", label: "Add your first offer" }
+        : { href: "/login/dashboard/content-optimizer/posts", label: "Create a post" }
+      : null;
+
+  const nextNote =
+    offerCount.status === "error"
+      ? "Saved offers could not be read, so the next step stays closed."
+      : offerCount.status === "ready" && entitlement.status === "loading"
+        ? "Checking your access before the next step opens."
+        : offerCount.status === "ready" && entitlement.status === "error"
+          ? "Your access could not be loaded, so the next step stays closed."
+          : offerCount.status === "ready" && !canOpenBasic
+            ? "Your plan does not open the next step."
+            : null;
 
   // Tour 2 done flag
   const [advancedTourDone, setAdvancedTourDone] = useState(false);
@@ -165,9 +199,80 @@ export default function DashboardPage() {
 
   function hardStopSpeech() {
     setSpeaking(false);
+    welcomeGateRef.current = "done";
+    queuedAfterWelcomeRef.current = null;
+    if (welcomeMissTimerRef.current) {
+      window.clearTimeout(welcomeMissTimerRef.current);
+      welcomeMissTimerRef.current = null;
+    }
     try {
       window.speechSynthesis?.cancel();
     } catch {}
+  }
+
+  function releaseQueuedSpeech() {
+    const next = queuedAfterWelcomeRef.current;
+    queuedAfterWelcomeRef.current = null;
+    if (next) speak(next);
+  }
+
+  function clearWelcomeTimer() {
+    if (welcomeMissTimerRef.current) {
+      window.clearTimeout(welcomeMissTimerRef.current);
+      welcomeMissTimerRef.current = null;
+    }
+  }
+
+  function handleSpeechStarted() {
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    if (welcomeGateRef.current !== "requested") return;
+    welcomeGateRef.current = "playing";
+    setWelcomeNeedsTap(false);
+    clearWelcomeTimer();
+    welcomeMissTimerRef.current = window.setTimeout(() => {
+      if (welcomeGateRef.current !== "playing") return;
+      welcomeGateRef.current = "done";
+      setSpeaking(false);
+      releaseQueuedSpeech();
+    }, 20000);
+  }
+
+  function handleSpeechFinished() {
+    if (welcomeGateRef.current !== "playing") return;
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    clearWelcomeTimer();
+    welcomeGateRef.current = "done";
+    releaseQueuedSpeech();
+  }
+
+  function handleSpeechFailed() {
+    if (welcomeGateRef.current !== "requested") return;
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    markWelcomeMissed();
+  }
+
+  function markWelcomeMissed() {
+    if (welcomeGateRef.current !== "requested") return;
+    welcomeGateRef.current = "missed";
+    setWelcomeNeedsTap(true);
+    setSpeaking(false);
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {}
+    releaseQueuedSpeech();
+  }
+
+  function armWelcomeMissTimer() {
+    clearWelcomeTimer();
+    welcomeMissTimerRef.current = window.setTimeout(markWelcomeMissed, 1500);
+  }
+
+  function replayWelcome() {
+    if (welcomeGateRef.current === "playing") return;
+    welcomeGateRef.current = "requested";
+    setWelcomeNeedsTap(false);
+    speak(getStageMessage("welcome"));
+    armWelcomeMissTimer();
   }
 
   /**
@@ -195,6 +300,51 @@ export default function DashboardPage() {
     return () => window.removeEventListener("pageshow", onPageShow);
   }, [status, router]);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSocials() {
+      try {
+        const response = await fetch("/api/social/accounts", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; platforms?: unknown } | null;
+        if (!response.ok || !body?.ok || !Array.isArray(body.platforms)) {
+          if (!cancelled) setSocialCount({ status: "error", count: 0 });
+          return;
+        }
+        if (!cancelled) {
+          setSocialCount({
+            status: "ready",
+            count: countConnectedSocialAccounts(
+              body.platforms as { platform?: string | null; status?: string | null }[]
+            ),
+          });
+        }
+      } catch {
+        if (!cancelled) setSocialCount({ status: "error", count: 0 });
+      }
+    }
+
+    async function loadOffers() {
+      try {
+        const response = await fetch("/api/affiliate/products/list?total=1", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; count?: unknown } | null;
+        if (!response.ok || !body?.ok || typeof body.count !== "number") {
+          if (!cancelled) setOfferCount({ status: "error", count: 0 });
+          return;
+        }
+        if (!cancelled) setOfferCount({ status: "ready", count: body.count });
+      } catch {
+        if (!cancelled) setOfferCount({ status: "error", count: 0 });
+      }
+    }
+
+    void loadSocials();
+    void loadOffers();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   /**
    * ✅ speak() = ONLY way to trigger voice
    * - cancels old speech inside AISpeech
@@ -203,7 +353,12 @@ export default function DashboardPage() {
   function speak(text: string) {
     if (!text) return;
     if (suppressSpeechRef.current) return;
+    if (welcomeGateRef.current === "playing" && text !== getStageMessage("welcome")) {
+      queuedAfterWelcomeRef.current = text;
+      return;
+    }
 
+    aiMessageRef.current = text;
     setAiMessage(text);
     setSpeaking(true);
     setSpeechKey(`${Date.now()}_${Math.random().toString(16).slice(2)}`);
@@ -225,13 +380,11 @@ export default function DashboardPage() {
     };
 
     const storedMode = localStorage.getItem("autoaffi_creator_mode") as CreatorMode | null;
-    const storedSteps = localStorage.getItem("autoaffi_start_steps");
     const storedBeginner = localStorage.getItem("autoaffi_beginner_until");
     const storedTour = localStorage.getItem("autoaffi_tour_done");
     const storedTour2 = localStorage.getItem("autoaffi_tour2_done");
 
     if (storedMode) setCreatorMode(storedMode);
-    if (storedSteps) setStartStepsCompleted(parseInt(storedSteps, 10));
     if (storedBeginner) setBeginnerUntil(parseInt(storedBeginner, 10));
     if (storedTour2 === "1") setAdvancedTourDone(true);
 
@@ -305,17 +458,6 @@ export default function DashboardPage() {
       JSON.stringify({ stage: tourStage, startedAt: Date.now() } as OnboardingPersist)
     );
   }, [tourStage]);
-
-  // STEP PROGRESSION TRACKER
-  function markStepCompleted(step: number) {
-    setStartStepsCompleted((prev) => {
-      const next = step > prev ? step : prev;
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem("autoaffi_start_steps", String(next));
-      }
-      return next;
-    });
-  }
 
   // FINISH ONBOARDING – (Tour 1 done)
   function finishOnboarding() {
@@ -410,10 +552,20 @@ export default function DashboardPage() {
     if (!msg) return;
 
     // cancel anything else and speak immediately (fix path silence)
-    hardStopSpeech();
     window.setTimeout(() => {
-      hardStopSpeech();
-      speak(msg);
+      if (tourStage === "welcome") {
+        welcomeGateRef.current = "requested";
+        setWelcomeNeedsTap(false);
+        speak(msg);
+        armWelcomeMissTimer();
+      } else {
+        if (welcomeGateRef.current === "requested") {
+          clearWelcomeTimer();
+          welcomeGateRef.current = "missed";
+          setWelcomeNeedsTap(false);
+        }
+        speak(msg);
+      }
       markSpoken(tourStage);
     }, 80);
   }, [booted, tourStage]);
@@ -507,7 +659,17 @@ export default function DashboardPage() {
 
       {/* ✅ AI VOICE (AUDIO ONLY) */}
       {booted && ["welcome", "persona", "path", "spotlight", "final-steps", "complete"].includes(tourStage) && (
-        <AISpeech text={aiMessage} play={speaking} speechKey={speechKey} onDone={() => setSpeaking(false)} />
+        <AISpeech
+          text={aiMessage}
+          play={speaking}
+          speechKey={speechKey}
+          onStart={handleSpeechStarted}
+          onFailed={handleSpeechFailed}
+          onDone={() => {
+            setSpeaking(false);
+            handleSpeechFinished();
+          }}
+        />
       )}
 
       {/* AI OVERLAY */}
@@ -517,6 +679,8 @@ export default function DashboardPage() {
         handleWelcomeContinue={flow.handleWelcomeContinue}
         handlePersonaSelect={flow.handlePersonaSelect}
         handlePathSelect={flow.handlePathSelect}
+        welcomeNeedsTap={welcomeNeedsTap}
+        onReplayWelcome={replayWelcome}
         onSkip={() => {
           setCreatorMode("beginner");
 
@@ -530,7 +694,6 @@ export default function DashboardPage() {
           }
 
           setBeginnerUntil(until);
-          setStartStepsCompleted(0);
 
           setTourCompleted(true);
           setShowRecommendations(true);
@@ -562,18 +725,22 @@ export default function DashboardPage() {
       {/* MINI NAV */}
       <MiniNav onJump={scrollToId} />
 
+      <div className="mx-auto max-w-6xl px-4 pt-4">
+        <button
+          type="button"
+          onClick={() => scrollToId("start-steps-anchor")}
+          className="rounded-full border border-emerald-400/50 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/20"
+        >
+          Your first 3 steps
+        </button>
+      </div>
+
       {/* ✅ NEW: Lead Engine */}
       <LeadEngineCard />
 
       {/* ✅ AT A GLANCE */}
       {showCreatorMeta && (
-        <AtAGlance
-          socials={0}
-          offers={0}
-          recurring={0}
-          postsToday={0}
-          steps={startStepsCompleted}
-        />
+        <AtAGlance socials={socialCount} offers={offerCount} nextAction={nextAction} nextNote={nextNote} />
       )}
 
       {/* WEEKLY FOCUS */}
@@ -583,8 +750,10 @@ export default function DashboardPage() {
       {creatorMode && (
         <GrowthPlan
           creatorMode={creatorMode}
-          startStepsCompleted={startStepsCompleted}
-          markStepCompleted={markStepCompleted}
+          socialReady={socialCount.status === "ready"}
+          socialCount={socialCount.count}
+          offersReady={offerCount.status === "ready"}
+          offersCount={offerCount.count}
           // ✅ FIX: Tour 2 ska synas även när du är i "final-steps" (det är då Growth Plan visas)
           showContinueTour={!advancedTourDone && (tourStage === "off" || tourStage === "final-steps")}
           onContinueTour={startAdvancedTour}
@@ -617,7 +786,7 @@ export default function DashboardPage() {
           id="dashboard-core-setup"
           title="Core Setup"
           subtitle="Your foundation. Connect accounts, offers & essential data."
-          highlighted={startStepsCompleted >= 1}
+          highlighted={socialCount.status === "ready" && socialCount.count > 0}
         >
           <div className="grid gap-4 md:grid-cols-3">
             <DashboardCard
@@ -634,6 +803,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Affiliate Offers"
               badge="Core"
@@ -647,6 +817,7 @@ export default function DashboardPage() {
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
   minPlan="basic"
   title="Profile Setup"
   badge="Core"
@@ -662,6 +833,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Autoaffi AI Coach"
               badge="AI Coach"
@@ -683,6 +855,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Posts Generator"
               badge="AI + Links"
@@ -694,6 +867,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Reels & Shorts"
               badge="AI Video"
@@ -705,6 +879,7 @@ export default function DashboardPage() {
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
   minPlan="pro"
   title="Autoaffi Pushes"
   badge="Pro"
@@ -726,6 +901,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Autoaffi Recurring"
               badge="Lifetime 50%"
@@ -737,6 +913,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Recurring AI Stack"
               badge="AI Tools"
@@ -748,6 +925,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="pro"
               title="Funnel Builders"
               badge="Funnels"
@@ -764,6 +942,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Growth Hub"
               badge="Insights"
@@ -775,23 +954,25 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="pro"
               title="Smart Suggestions"
               badge="Pro"
               href="/login/dashboard/smart-suggestions"
-              description="Find high-quality communities that match your niche."
-              points={["Engagement patterns", "High relevance", "Zero spam"]}
+              description="Verified people, groups and pages for your niche appear here when they exist."
+              points={["Opens Smart Suggestions", "Empty until a verified result exists", "No sample profiles"]}
             />
 
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="pro"
               title="Viral Heads-Up"
               badge="Trends"
               href="/login/dashboard/viral-heads-up"
-              description="Spot upcoming viral angles early."
-              points={["Compare creators", "Trend signals", "Future: AI hook recommendations"]}
+              description="Verified trends for your niche appear here when they exist."
+              points={["Opens Viral Heads-Up", "Empty until a verified trend exists", "No sample trends"]}
             />
           </div>
         </SectionBlock>
@@ -802,6 +983,7 @@ export default function DashboardPage() {
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
   minPlan="basic"
   title="Contact Manager"
   badge="CRM"
@@ -813,6 +995,7 @@ export default function DashboardPage() {
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
   minPlan="basic"
   title="Business Finder"
   badge="Growth"
@@ -828,6 +1011,7 @@ export default function DashboardPage() {
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
   minPlan="basic"
   title="Leads Hub"
   badge="Data"
@@ -840,16 +1024,6 @@ export default function DashboardPage() {
   ]}
 />
 
-            <DashboardCard
-              plan={cardPlan}
-              forceLocked={lockPaidCards}
-              minPlan="pro"
-              title="Smart Suggestions List"
-              badge="Pro"
-              href="/login/dashboard/smart-suggestions"
-              description="AI-enhanced discovery engine."
-              points={["Find best communities", "Match based on niche", "Future: contact automation"]}
-            />
           </div>
         </SectionBlock>
 
@@ -870,12 +1044,14 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Payouts"
-              badge="Earnings"
+              badge="Inactive"
               href="/login/dashboard/payouts"
-              description="See upcoming & paid commissions."
-              points={["Wallet", "Bank transfers", "PayPal"]}
+              description="Payout tracking is not active. Wallet, bank and PayPal payouts are not available."
+              points={["No payout balance", "No bank transfer", "No PayPal payout"]}
+              inactive
             />
 
             <DashboardCard
@@ -885,8 +1061,8 @@ export default function DashboardPage() {
               title="Settings"
               badge="Preferences"
               href="/login/dashboard/settings"
-              description="Profile, region & notifications."
-              points={["Profile", "Notifications", "Automation prefs"]}
+              description="Choices on this page stay in the tab. They are not saved to your account."
+              points={["Temporary choices", "Not saved to your account", "No save confirmation"]}
             />
 
             <DashboardCard
@@ -912,6 +1088,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Community Boost"
               badge="Soon"
@@ -924,6 +1101,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Content Calendar"
               badge="Soon"
@@ -936,6 +1114,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="basic"
               title="Creator Collab Hub"
               badge="Soon"
@@ -953,6 +1132,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="elite"
               title="Tracking ID Engine"
               badge="Elite"
@@ -965,6 +1145,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="elite"
               title="Offer Rotation AI"
               badge="Elite"
@@ -977,6 +1158,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="elite"
               title="Viral Engine"
               badge="Elite"
@@ -989,6 +1171,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="elite"
               title="Auto Funnel Builder"
               badge="Elite"
@@ -1001,6 +1184,7 @@ export default function DashboardPage() {
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
+              accessNotice={accessNotice}
               minPlan="elite"
               title="Timeline Analytics"
               badge="Elite"

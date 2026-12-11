@@ -43,4 +43,45 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.doesNotMatch(page, /type="checkbox"/);
     assert.match(page, /href="\/login\/dashboard\/lead-detection"/);
   });
+
+  it("keeps one Smart Suggestions card and honest dashboard copy", () => {
+    const dashboard = read("app/login/dashboard/page.tsx");
+    const payments = read("app/login/dashboard/payments-integrations/page.tsx");
+    const settings = read("app/login/dashboard/settings/page.tsx");
+    const weekly = read("app/login/dashboard/_components/WeeklyFocus.tsx");
+    const growth = read("app/login/dashboard/_components/GrowthPlan.tsx");
+    const glance = read("app/login/dashboard/_components/AtAGlance.tsx");
+    const leads = read("app/login/dashboard/_components/LeadEngineCard.tsx");
+    const login = read("app/login/page.tsx");
+    const offerList = read("app/api/affiliate/products/list/route.ts");
+
+    const suggestionLinks = dashboard.match(/href="\/login\/dashboard\/smart-suggestions"/g) ?? [];
+    assert.equal(suggestionLinks.length, 1);
+    assert.doesNotMatch(dashboard, /Smart Suggestions List/);
+    assert.match(dashboard, /Verified people, groups and pages for your niche appear here when they exist\./);
+    assert.match(dashboard, /Verified trends for your niche appear here when they exist\./);
+    assert.match(dashboard, /Payout tracking is not active/);
+    assert.match(dashboard, /Your first 3 steps/);
+    assert.match(dashboard, /\/api\/affiliate\/products\/list\?total=1/);
+    assert.match(dashboard, /Tap to hear the welcome|onReplayWelcome/);
+    assert.match(glance, /Add your first offer|nextAction/);
+    assert.match(growth, /Generate your first content/);
+    assert.doesNotMatch(growth, /steps completed/);
+    assert.match(leads, /View latest signals/);
+    assert.doesNotMatch(leads, /View all signals/);
+    assert.match(leads, />\s*Scan\s*</);
+    assert.match(payments, /Example data/);
+    assert.doesNotMatch(payments, /syncs balances daily/);
+    assert.doesNotMatch(settings, /Preferences saved/);
+    assert.match(settings, /not saved to your account/);
+    assert.match(weekly, /Standard focus/);
+    assert.match(weekly, /Copy Blueprint/);
+    assert.match(login, /Continue with Google/);
+    assert.match(login, /callbackUrl: "\/login\/dashboard"/);
+    assert.match(login, /#050912/);
+    assert.match(login, /#171005/);
+    assert.match(offerList, /searchParams\.get\("total"\) === "1"/);
+    assert.match(offerList, /count: "exact"/);
+    assert.match(offerList, /head: true/);
+  });
 });
