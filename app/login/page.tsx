@@ -1,19 +1,17 @@
 "use client";
 import { motion } from "framer-motion";
 import { signIn } from "next-auth/react";
+import wave from "./loginWave.module.css";
 
 export default function LoginPage() {
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#050912] px-6 text-[#faf8f3]">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[url('/media/autoaffi-gold-waves.png')] bg-cover bg-center opacity-40"
-      />
+      <div aria-hidden="true" className={wave.wave} />
       <motion.div
         initial={{ opacity: 0, y: 30 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.8, ease: "easeInOut" }}
-        className="relative w-full max-w-md rounded-3xl border border-[#ffc847]/30 bg-[#070a10]/80 p-10 text-center shadow-xl"
+        className="relative w-full max-w-md rounded-3xl border border-[#ffc847]/30 bg-[#070a10] p-10 text-center shadow-xl"
       >
         <h1 className="mb-6 text-4xl font-extrabold">
           Welcome to{" "}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
+import { contactIdentity, findReusableContact } from "@/lib/leads/opportunityEngine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -297,6 +298,10 @@ async function buildSocialContactPayload(params: {
       global_pool_id: row.global_pool_id,
       raw: row.raw,
       routed_from: "leads-hub",
+      identity_platform: String(row.source_platform || row.source || "").toLowerCase(),
+      identity_author_id: String(row.raw?.authorId || row.source_username || row.author_hint || "")
+        .trim()
+        .toLowerCase(),
     },
   };
 }
@@ -464,6 +469,8 @@ async function buildQrContactPayload(params: {
       mode: row.mode,
       original_message: row.message,
       routed_from: "leads-hub",
+      identity_platform: row.email ? "email" : "",
+      identity_author_id: row.email ? String(row.email).trim().toLowerCase() : "",
     },
   };
 }
@@ -539,13 +546,74 @@ export async function POST(req: Request) {
       recordId,
     });
 
-    const { data: contactItem, error: upsertError } = await supabase
-      .from("contact_manager_items")
-      .upsert(payload, {
-        onConflict: "user_id,source_type,source_record_id",
-      })
-      .select("*")
-      .single();
+    const identity = contactIdentity({
+      platform: payload.meta?.identity_platform,
+      authorId: payload.meta?.identity_author_id,
+    });
+    let contactItem = null;
+    let upsertError: { message: string } | null = null;
+
+    if (identity) {
+      const existing = await supabase
+        .from("contact_manager_items")
+        .select("id,meta,source_record_id")
+        .eq("user_id", userId)
+        .eq("source_type", payload.source_type);
+      if (existing.error) {
+        return jsonError(500, {
+          ok: false,
+          error: "CONTACT_MANAGER_LOOKUP_FAILED",
+          details: existing.error.message,
+        });
+      }
+      const match = findReusableContact(existing.data || [], identity);
+      if (match?.id) {
+        const events = Array.isArray(match.meta?.events) ? match.meta.events : [];
+        const already = events.some(
+          (event: any) => event?.source_record_id === payload.source_record_id
+        );
+        const updated = await supabase
+          .from("contact_manager_items")
+          .update({
+            next_step: payload.next_step,
+            description: payload.description,
+            source_url: payload.source_url,
+            meta: {
+              ...match.meta,
+              identity_platform: identity.platform,
+              identity_author_id: identity.authorId,
+              events: already
+                ? events
+                : [
+                    ...events,
+                    {
+                      source_record_id: payload.source_record_id,
+                      at: new Date().toISOString(),
+                      next_step: payload.next_step,
+                    },
+                  ],
+            },
+          })
+          .eq("id", match.id)
+          .eq("user_id", userId)
+          .select("*")
+          .single();
+        contactItem = updated.data;
+        upsertError = updated.error;
+      }
+    }
+
+    if (!contactItem && !upsertError) {
+      const inserted = await supabase
+        .from("contact_manager_items")
+        .upsert(payload, {
+          onConflict: "user_id,source_type,source_record_id",
+        })
+        .select("*")
+        .single();
+      contactItem = inserted.data;
+      upsertError = inserted.error;
+    }
 
     if (upsertError) {
       return jsonError(500, {

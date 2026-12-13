@@ -1,0 +1,15 @@
+.wave {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: url("/media/autoaffi-gold-waves.png") center / cover no-repeat;
+  opacity: 0.4;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wave {
+    background-image:
+      url("/media/autoaffi-gold-current.webp"),
+      url("/media/autoaffi-gold-waves.png");
+  }
+}

@@ -3,6 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import LeadOpportunityWorkspace from "./LeadOpportunityWorkspace";
 
 const LEADS_HUB_HERO_IMAGE = "/images/leads-hub/leads-hub-hero.png";
 
@@ -813,6 +814,8 @@ export default function LeadsHub() {
           </div>
         </div>
       </section>
+
+      <LeadOpportunityWorkspace mode="full" />
 
       {overviewError ? (
         <section className="mt-6 rounded-2xl border border-red-400/25 bg-red-400/10 p-4 text-sm text-red-100">

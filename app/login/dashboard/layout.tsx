@@ -2,7 +2,6 @@
 
 import { usePathname } from "next/navigation";
 import { SessionProvider, useSession } from "next-auth/react";
-import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { useEffect, useState } from "react";
 
@@ -21,8 +20,6 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-50">
-      <Navbar />
-
       <div className="flex flex-1">
         <Sidebar />
 

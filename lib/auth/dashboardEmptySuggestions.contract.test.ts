@@ -51,7 +51,8 @@ describe("dashboard empty trend and suggestion states", () => {
     const weekly = read("app/login/dashboard/_components/WeeklyFocus.tsx");
     const growth = read("app/login/dashboard/_components/GrowthPlan.tsx");
     const glance = read("app/login/dashboard/_components/AtAGlance.tsx");
-    const leads = read("app/login/dashboard/_components/LeadEngineCard.tsx");
+    const leads = read("app/login/dashboard/_components/LeadOpportunityWorkspace.tsx");
+    const leadCard = read("app/login/dashboard/_components/LeadEngineCard.tsx");
     const login = read("app/login/page.tsx");
     const offerList = read("app/api/affiliate/products/list/route.ts");
 
@@ -67,9 +68,10 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.match(glance, /Add your first offer|nextAction/);
     assert.match(growth, /Generate your first content/);
     assert.doesNotMatch(growth, /steps completed/);
-    assert.match(leads, /View latest signals/);
-    assert.doesNotMatch(leads, /View all signals/);
-    assert.match(leads, />\s*Scan\s*</);
+    assert.match(leads, /Lead Opportunity Engine/);
+    assert.match(leadCard, /LeadOpportunityWorkspace/);
+    assert.doesNotMatch(leadCard, /Analyze Lead/);
+    assert.doesNotMatch(leads, />\s*Scan\s*</);
     assert.match(payments, /Example data/);
     assert.doesNotMatch(payments, /syncs balances daily/);
     assert.doesNotMatch(settings, /Preferences saved/);
@@ -80,6 +82,21 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.match(login, /callbackUrl: "\/login\/dashboard"/);
     assert.match(login, /#050912/);
     assert.match(login, /#171005/);
+    assert.match(login, /loginWave.module.css/);
+    const wave = read("app/login/loginWave.module.css");
+    assert.match(wave, /autoaffi-gold-current.webp/);
+    assert.match(wave, /prefers-reduced-motion: no-preference/);
+    assert.match(read("components/Navbar.tsx"), /BrandMark/);
+    assert.match(read("components/Navbar.tsx"), /Log Out/);
+    assert.match(read("components/Navbar.tsx"), /Open menu/);
+    assert.doesNotMatch(read("app/login/dashboard/layout.tsx"), /<Navbar/);
+    assert.doesNotMatch(read("components/Sidebar.tsx"), /bg-clip-text text-transparent">\s*Autoaffi/);
+    assert.match(read("components/Sidebar.tsx"), /Affiliate Offers/);
+    assert.match(read("components/Sidebar.tsx"), /smart-suggestions/);
+    assert.match(read("components/Sidebar.tsx"), /payouts/);
+    assert.doesNotMatch(read("app/login/dashboard/lead-detection/page.tsx"), /John Smith/);
+    assert.match(read("app/api/cron/social-lead-refresh/route.ts"), /global_distribution_v5_best_of_day/);
+    assert.match(read("app/api/cron/social-lead-refresh/route.ts"), /already_running/);
     assert.match(offerList, /searchParams\.get\("total"\) === "1"/);
     assert.match(offerList, /count: "exact"/);
     assert.match(offerList, /head: true/);

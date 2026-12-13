@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isCronRequestAuthorized } from "@/lib/auth/cronAuth";
+import { acquireRefreshLock, releaseRefreshLock } from "@/lib/leads/refreshLock";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -4090,10 +4091,29 @@ async function distributeBestPoolLeadsToUsers(params: {
 }
 
 export async function GET(req: Request) {
+  let refreshLockId: string | null = null;
   try {
     if (!checkCronAuth(req)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    // The external scheduler's exact target is not visible from this repo.
+    // vercel.json only schedules WarriorPlus indexing. This lock only stops a
+    // second overlapping run of this same scope. A manual refresh uses a
+    // different scope, so the two can fetch the same conversation together.
+    // If lead_refresh_locks cannot be read, this scan still runs. Duplicate
+    // lead_signals rows are prevented by lead_signals_user_external_id_key,
+    // not by this lock.
+    const refreshLock = await acquireRefreshLock("social-lead-refresh");
+    if (refreshLock.state === "busy") {
+      return NextResponse.json({
+        ok: true,
+        route: "/api/cron/social-lead-refresh",
+        engine: "global_distribution_v5_best_of_day",
+        skipped: "already_running",
+      });
+    }
+    if (refreshLock.state === "acquired") refreshLockId = refreshLock.externalId;
 
     const url = new URL(req.url);
     const force = url.searchParams.get("force") === "true";
@@ -4408,5 +4428,7 @@ export async function GET(req: Request) {
       500,
       error instanceof Error ? error.message : String(error)
     );
+  } finally {
+    if (refreshLockId) await releaseRefreshLock(refreshLockId);
   }
 }
