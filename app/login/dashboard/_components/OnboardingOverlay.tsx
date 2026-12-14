@@ -9,6 +9,8 @@ export default function OnboardingOverlay({
   handlePersonaSelect,
   handlePathSelect,
   onSkip,
+  welcomeNeedsTap,
+  onReplayWelcome,
 }: {
   stage: string;
   aiMessage: string;
@@ -16,6 +18,8 @@ export default function OnboardingOverlay({
   handlePersonaSelect: (mode: "beginner" | "consistent" | "growth") => void;
   handlePathSelect: (path: "beginner" | "pro" | "elite") => void;
   onSkip: () => void;
+  welcomeNeedsTap?: boolean;
+  onReplayWelcome?: () => void;
 }) {
   const showWelcome = stage === "welcome";
   const showPersona = stage === "persona";
@@ -40,6 +44,16 @@ export default function OnboardingOverlay({
               <p className="text-slate-300 text-sm leading-relaxed mb-6 text-center">
                 {aiMessage}
               </p>
+            )}
+
+            {welcomeNeedsTap && (
+              <button
+                type="button"
+                onClick={() => onReplayWelcome?.()}
+                className="mb-3 w-full rounded-xl border border-emerald-300/50 bg-emerald-500/10 py-2.5 text-sm font-semibold text-emerald-200"
+              >
+                Tap to hear the welcome
+              </button>
             )}
 
             <button

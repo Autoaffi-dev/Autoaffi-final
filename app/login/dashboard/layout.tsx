@@ -2,7 +2,6 @@
 
 import { usePathname } from "next/navigation";
 import { SessionProvider, useSession } from "next-auth/react";
-import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { useEffect, useState } from "react";
 
@@ -20,13 +19,11 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
     mounted && status === "authenticated" && !isDashboardRoot;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-50">
-      <Navbar />
-
-      <div className="flex flex-1">
+    <div className="flex min-h-screen min-w-0 flex-col bg-slate-950 text-slate-50">
+      <div className="flex min-w-0 flex-1 items-start">
         <Sidebar />
 
-        <main className="flex-1 p-6 md:p-10 overflow-y-auto">
+        <main className="min-w-0 flex-1 p-4 sm:p-6 md:p-10">
           {children}
 
           {showBackToDashboard && (

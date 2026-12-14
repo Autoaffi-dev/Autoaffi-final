@@ -1,12 +1,12 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRef, useState } from "react";
+import BrandMark from "./BrandMark";
 import s from "./HomeSections.module.css";
 
 function Brand() {
-  return <Link href="/" className={s.brand}><Image src="/media/autoaffi-mark.webp" alt="" width={42} height={42} />Autoaffi</Link>;
+  return <BrandMark className={s.brand} />;
 }
 
 export function HomeHeader() {

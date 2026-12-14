@@ -1,62 +1,101 @@
 "use client";
 
-import StatBlock from "./StatBlock";
+import Link from "next/link";
+import type { GlanceRead } from "@/lib/dashboard/glanceMetrics";
 
 export type AtAGlanceProps = {
-  socials: number;
-  offers: number;
-  recurring: number;
-  postsToday: number;
-  steps: number;
+  socials: GlanceRead;
+  offers: GlanceRead;
+  recurring: GlanceRead;
+  recurringLabel: string;
+  posts: GlanceRead;
+  steps: GlanceRead;
 };
+
+const destinations = {
+  socials: "/login/dashboard/social-accounts",
+  offers: "/login/dashboard/affiliate",
+  recurring: "/login/dashboard/recurring-income-platforms",
+  posts: "/login/dashboard/content-optimizer/posts",
+  steps: "#start-steps-anchor",
+};
+
+function displayValue(read: GlanceRead) {
+  if (read.status === "loading") return null;
+  if (read.status === "unavailable") return "Unavailable";
+  if (read.status === "error") return "Could not be read";
+  return String(read.count);
+}
+
+function Metric({
+  label,
+  read,
+  href,
+  note,
+}: {
+  label: string;
+  read: GlanceRead;
+  href: string;
+  note: string;
+}) {
+  const value = displayValue(read);
+  return (
+    <Link
+      href={href}
+      className="flex min-w-0 flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow transition hover:border-yellow-400/40"
+    >
+      <p className="text-[11px] uppercase tracking-wide text-slate-400">{label}</p>
+      {read.status === "loading" ? (
+        <span className="mt-3 block h-7 w-16 animate-pulse rounded bg-slate-700" aria-label="Loading" />
+      ) : (
+        <p className="mt-2 text-xl font-bold text-slate-100">{value}</p>
+      )}
+      <p className="mt-2 text-[11px] leading-snug text-slate-500">{note}</p>
+    </Link>
+  );
+}
 
 export default function AtAGlance({
   socials,
   offers,
   recurring,
-  postsToday,
+  recurringLabel,
+  posts,
   steps,
 }: AtAGlanceProps) {
   return (
     <div className="mb-8 rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 shadow-[0_18px_40px_rgba(0,0,0,0.7)]">
-      <h3 className="mb-4 text-xs uppercase tracking-[0.22em] text-yellow-300">
-        At a Glance
-      </h3>
-
-      <div className="grid gap-4 md:grid-cols-5">
-        <StatBlock
+      <h3 className="mb-4 text-xs uppercase tracking-[0.22em] text-yellow-300">At a Glance</h3>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <Metric
           label="Socials Connected"
-          value={socials}
-          icon="🔵"
-          color="text-blue-300"
+          read={socials}
+          href={destinations.socials}
+          note={socials.status === "ready" && socials.count === 0 ? "Confirmed none connected" : "Unique connected platforms"}
         />
-
-        <StatBlock
-          label="Offers Added"
-          value={offers}
-          icon="🟠"
-          color="text-orange-300"
+        <Metric
+          label="Offers Saved"
+          read={offers}
+          href={destinations.offers}
+          note={offers.status === "ready" && offers.count === 0 ? "Confirmed none saved" : "Saved offers on your account"}
         />
-
-        <StatBlock
-          label="Recurring Setup"
-          value={recurring}
-          icon="🟢"
-          color="text-green-300"
+        <Metric
+          label={recurringLabel}
+          read={recurring}
+          href={destinations.recurring}
+          note="Activated platforms, not individual offers"
         />
-
-        <StatBlock
+        <Metric
           label="Posts Published"
-          value={postsToday}
-          icon="🟣"
-          color="text-purple-300"
+          read={posts}
+          href={destinations.posts}
+          note="No publish ledger is connected yet"
         />
-
-        <StatBlock
+        <Metric
           label="Steps Completed"
-          value={steps}
-          icon="🟡"
-          color="text-yellow-300"
+          read={steps}
+          href={destinations.steps}
+          note="From the checklist saved in this browser"
         />
       </div>
     </div>

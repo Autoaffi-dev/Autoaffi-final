@@ -178,6 +178,7 @@ function buildLocalFallback(args: {
 export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
   const [copied, setCopied] = React.useState(false);
   const [weekly, setWeekly] = React.useState<WeeklyFocusPayload | null>(null);
+  const [focusSource, setFocusSource] = React.useState<"account" | "standard" | null>(null);
   const [loading, setLoading] = React.useState(true);
 
   const safeCreatorMode = creatorMode ?? "beginner";
@@ -187,13 +188,14 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
     let mounted = true;
 
     async function load() {
-      if (!creatorMode) {
-        if (mounted) {
-          setWeekly(null);
-          setLoading(false);
+        if (!creatorMode) {
+          if (mounted) {
+            setWeekly(null);
+            setFocusSource(null);
+            setLoading(false);
+          }
+          return;
         }
-        return;
-      }
 
       try {
         const res = await fetch(
@@ -205,26 +207,21 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
 
         if (!mounted) return;
 
-        if (!res.ok || json?.plan === "none") {
-          setWeekly(null);
-          return;
-        }
-
-        if (json?.item) {
+        if (res.ok && json?.item) {
           setWeekly(json.item);
+          setFocusSource("account");
           return;
         }
 
-        if (plan !== "none") {
-          setWeekly(buildLocalFallback({ creatorMode: safeCreatorMode, plan }));
-          return;
-        }
+        setWeekly(buildLocalFallback({ creatorMode: safeCreatorMode, plan: plan === "none" ? "basic" : plan }));
+        setFocusSource("standard");
       } catch {
-        if (mounted) setWeekly(null);
+        if (mounted) {
+          setWeekly(buildLocalFallback({ creatorMode: safeCreatorMode, plan: plan === "none" ? "basic" : plan }));
+          setFocusSource("standard");
+        }
         return;
       }
-
-      if (mounted) setWeekly(null);
     }
 
     setLoading(true);
@@ -278,17 +275,27 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="text-[11px] uppercase tracking-widest text-slate-400">
-              This week’s focus (BEAST)
+              {focusSource === "account"
+                ? "This week’s focus"
+                : focusSource === "standard"
+                  ? "Standard focus"
+                  : "Weekly focus"}
             </p>
             <p className="mt-1 text-[12px] font-semibold text-slate-200">
-              {loading ? "Loading weekly focus..." : weekly?.title ?? "Weekly focus unavailable"}
+              {loading ? "Loading weekly focus..." : weekly?.title ?? "Standard focus"}
             </p>
           </div>
-          <span className="text-[10px] text-slate-500">{weekLabel}</span>
+          <span className="text-[10px] text-slate-500">
+            {focusSource === "account" ? weekLabel : focusSource === "standard" ? "Standard" : "Reading"}
+          </span>
         </div>
 
         <p className="mt-2 text-[12px] leading-relaxed text-slate-300">
-          Keep this simple. These are the highest-leverage actions for this week.
+          {focusSource === "account"
+            ? "Keep this simple. These are the highest-leverage actions for this week."
+            : focusSource === "standard"
+              ? "Standard guidance. This is not your account’s weekly data. Copy Blueprint is ready above."
+              : "Reading this week’s focus."}
         </p>
 
         <ul className="mt-3 space-y-2 text-[12px] text-slate-200">
@@ -303,7 +310,7 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
         {(weekly?.addOns?.length ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-sky-400/15 bg-sky-500/5 p-3">
             <p className="text-[11px] font-medium uppercase tracking-widest text-sky-200">
-              Plan boosters ({plan.toUpperCase()})
+              {focusSource === "account" ? `Plan boosters (${plan.toUpperCase()})` : "Standard extras"}
             </p>
             <ul className="mt-2 space-y-1 text-[12px] text-slate-200">
               {weekly!.addOns.map((x, i) => (
@@ -334,7 +341,7 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
 
         <div className="mt-3 rounded-lg border border-emerald-400/15 bg-emerald-500/5 p-3">
           <p className="text-[11px] font-medium text-emerald-200">
-            Weekly win condition
+            {focusSource === "account" ? "Weekly win condition" : "Standard note"}
           </p>
           <p className="mt-1 text-[12px] text-slate-200">
             {weekly?.win ?? "Weekly win condition unavailable."}

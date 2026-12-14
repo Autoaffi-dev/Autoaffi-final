@@ -25,6 +25,15 @@ import AISpeech from "./_components/AISpeech";
 import SpotlightHighlight from "./_components/SpotlightHighlight";
 import { useEntitlementView } from "./_components/useEntitlementView";
 import { cardForceLocked, effectiveCardPlan } from "@/lib/billing/entitlementView";
+import { countConnectedSocialAccounts } from "@/lib/dashboard/accountCounts";
+import { countActiveRecurringPlatforms, postsPublishedRead, type GlanceRead } from "@/lib/dashboard/glanceMetrics";
+import {
+  readWelcomeFinished,
+  WELCOME_STALL_MS,
+  welcomeAfterReload,
+  welcomeSpokenAfterPlayback,
+  withWelcomeFinished,
+} from "@/lib/dashboard/welcomeSpeech";
 
 // TYPES
 type Plan = "basic" | "pro" | "elite";
@@ -106,6 +115,10 @@ function hasSpoken(stage: TourStage) {
   return !!map[`stage::${stage}`];
 }
 
+function hasWelcomeFinished() {
+  return readWelcomeFinished(safeReadSpoken());
+}
+
 function clearSpoken() {
   if (typeof window === "undefined") return;
   try {
@@ -136,6 +149,10 @@ export default function DashboardPage() {
 
   // ✅ block any speech during navigation clicks (Step 1/2/3)
   const suppressSpeechRef = useRef(false);
+  const welcomeGateRef = useRef<"idle" | "requested" | "playing" | "missed" | "done">("idle");
+  const queuedAfterWelcomeRef = useRef<string | null>(null);
+  const welcomeMissTimerRef = useRef<number | null>(null);
+  const aiMessageRef = useRef("");
 
   const entitlement = useEntitlementView();
   const featurePlan = effectiveCardPlan(entitlement);
@@ -151,6 +168,11 @@ export default function DashboardPage() {
 
   const [beginnerUntil, setBeginnerUntil] = useState<number | null>(null);
   const [startStepsCompleted, setStartStepsCompleted] = useState(0);
+  const [stepsReady, setStepsReady] = useState(false);
+  const [welcomeNeedsTap, setWelcomeNeedsTap] = useState(false);
+  const [socialCount, setSocialCount] = useState<GlanceRead>({ status: "loading" });
+  const [offerCount, setOfferCount] = useState<GlanceRead>({ status: "loading" });
+  const [recurringCount, setRecurringCount] = useState<GlanceRead>({ status: "loading" });
 
   const [showRecommendations, setShowRecommendations] = useState(false);
 
@@ -165,9 +187,84 @@ export default function DashboardPage() {
 
   function hardStopSpeech() {
     setSpeaking(false);
+    welcomeGateRef.current = "done";
+    queuedAfterWelcomeRef.current = null;
+    if (welcomeMissTimerRef.current) {
+      window.clearTimeout(welcomeMissTimerRef.current);
+      welcomeMissTimerRef.current = null;
+    }
     try {
       window.speechSynthesis?.cancel();
     } catch {}
+  }
+
+  function releaseQueuedSpeech() {
+    const next = queuedAfterWelcomeRef.current;
+    queuedAfterWelcomeRef.current = null;
+    if (next) speak(next);
+  }
+
+  function clearWelcomeTimer() {
+    if (welcomeMissTimerRef.current) {
+      window.clearTimeout(welcomeMissTimerRef.current);
+      welcomeMissTimerRef.current = null;
+    }
+  }
+
+  function handleSpeechStarted() {
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    if (welcomeGateRef.current !== "requested" && welcomeGateRef.current !== "playing") return;
+    welcomeGateRef.current = "playing";
+    setWelcomeNeedsTap(false);
+    clearWelcomeTimer();
+    welcomeMissTimerRef.current = window.setTimeout(() => {
+      if (welcomeGateRef.current !== "playing") return;
+      markWelcomeMissed();
+    }, WELCOME_STALL_MS);
+  }
+
+  function handleSpeechFinished(completedFully: boolean) {
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    const heard = welcomeSpokenAfterPlayback({
+      alreadySpoken: false,
+      gate: welcomeGateRef.current,
+      completedFully,
+    });
+    if (!heard) return;
+    clearWelcomeTimer();
+    welcomeGateRef.current = "done";
+    safeWriteSpoken(withWelcomeFinished(safeReadSpoken()));
+    releaseQueuedSpeech();
+  }
+
+  function markWelcomeMissed() {
+    if (welcomeGateRef.current !== "requested" && welcomeGateRef.current !== "playing") return;
+    welcomeGateRef.current = "missed";
+    setWelcomeNeedsTap(true);
+    setSpeaking(false);
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {}
+    releaseQueuedSpeech();
+  }
+
+  function handleSpeechFailed() {
+    if (aiMessageRef.current !== getStageMessage("welcome")) return;
+    markWelcomeMissed();
+  }
+
+  function armWelcomeMissTimer() {
+    clearWelcomeTimer();
+    welcomeMissTimerRef.current = window.setTimeout(markWelcomeMissed, 1500);
+  }
+
+  function replayWelcome() {
+    if (!welcomeAfterReload(hasWelcomeFinished()).canTap) return;
+    if (welcomeGateRef.current === "playing") return;
+    welcomeGateRef.current = "requested";
+    setWelcomeNeedsTap(false);
+    speak(getStageMessage("welcome"));
+    armWelcomeMissTimer();
   }
 
   /**
@@ -195,6 +292,67 @@ export default function DashboardPage() {
     return () => window.removeEventListener("pageshow", onPageShow);
   }, [status, router]);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSocials() {
+      try {
+        const response = await fetch("/api/social/accounts", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; platforms?: unknown } | null;
+        if (!response.ok || !body?.ok || !Array.isArray(body.platforms)) {
+          if (!cancelled) setSocialCount({ status: "error" });
+          return;
+        }
+        if (!cancelled) {
+          setSocialCount({
+            status: "ready",
+            count: countConnectedSocialAccounts(
+              body.platforms as { platform?: string | null; status?: string | null }[]
+            ),
+          });
+        }
+      } catch {
+        if (!cancelled) setSocialCount({ status: "error" });
+      }
+    }
+
+    async function loadOffers() {
+      try {
+        const response = await fetch("/api/affiliate/products/list?total=1", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; count?: unknown } | null;
+        if (!response.ok || !body?.ok || typeof body.count !== "number") {
+          if (!cancelled) setOfferCount({ status: "error" });
+          return;
+        }
+        if (!cancelled) setOfferCount({ status: "ready", count: body.count });
+      } catch {
+        if (!cancelled) setOfferCount({ status: "error" });
+      }
+    }
+
+    async function loadRecurring() {
+      try {
+        const response = await fetch("/api/recurring/platforms", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { platforms?: unknown; error?: unknown } | null;
+        const count = countActiveRecurringPlatforms(body?.platforms);
+        if (!response.ok || count === null) {
+          if (!cancelled) setRecurringCount({ status: "error" });
+          return;
+        }
+        if (!cancelled) setRecurringCount({ status: "ready", count });
+      } catch {
+        if (!cancelled) setRecurringCount({ status: "error" });
+      }
+    }
+
+    void loadSocials();
+    void loadOffers();
+    void loadRecurring();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   /**
    * ✅ speak() = ONLY way to trigger voice
    * - cancels old speech inside AISpeech
@@ -203,7 +361,12 @@ export default function DashboardPage() {
   function speak(text: string) {
     if (!text) return;
     if (suppressSpeechRef.current) return;
+    if (welcomeGateRef.current === "playing" && text !== getStageMessage("welcome")) {
+      queuedAfterWelcomeRef.current = text;
+      return;
+    }
 
+    aiMessageRef.current = text;
     setAiMessage(text);
     setSpeaking(true);
     setSpeechKey(`${Date.now()}_${Math.random().toString(16).slice(2)}`);
@@ -232,6 +395,7 @@ export default function DashboardPage() {
 
     if (storedMode) setCreatorMode(storedMode);
     if (storedSteps) setStartStepsCompleted(parseInt(storedSteps, 10));
+    setStepsReady(true);
     if (storedBeginner) setBeginnerUntil(parseInt(storedBeginner, 10));
     if (storedTour2 === "1") setAdvancedTourDone(true);
 
@@ -403,16 +567,28 @@ export default function DashboardPage() {
     if (lastStageRef.current === tourStage) return;
     lastStageRef.current = tourStage;
 
-    // already spoken in this onboarding run? then do nothing
-    if (hasSpoken(tourStage)) return;
+    if (tourStage === "welcome") {
+      if (!welcomeAfterReload(hasWelcomeFinished()).autoplay) return;
+    } else if (hasSpoken(tourStage)) {
+      return;
+    }
 
     const msg = getStageMessage(tourStage);
     if (!msg) return;
 
-    // cancel anything else and speak immediately (fix path silence)
-    hardStopSpeech();
     window.setTimeout(() => {
-      hardStopSpeech();
+      if (tourStage === "welcome") {
+        welcomeGateRef.current = "requested";
+        setWelcomeNeedsTap(false);
+        speak(msg);
+        armWelcomeMissTimer();
+        return;
+      }
+      if (welcomeGateRef.current === "requested") {
+        clearWelcomeTimer();
+        welcomeGateRef.current = "missed";
+        setWelcomeNeedsTap(false);
+      }
       speak(msg);
       markSpoken(tourStage);
     }, 80);
@@ -507,7 +683,17 @@ export default function DashboardPage() {
 
       {/* ✅ AI VOICE (AUDIO ONLY) */}
       {booted && ["welcome", "persona", "path", "spotlight", "final-steps", "complete"].includes(tourStage) && (
-        <AISpeech text={aiMessage} play={speaking} speechKey={speechKey} onDone={() => setSpeaking(false)} />
+        <AISpeech
+          text={aiMessage}
+          play={speaking}
+          speechKey={speechKey}
+          onStart={handleSpeechStarted}
+          onFailed={handleSpeechFailed}
+          onDone={(completedFully) => {
+            setSpeaking(false);
+            handleSpeechFinished(completedFully);
+          }}
+        />
       )}
 
       {/* AI OVERLAY */}
@@ -517,6 +703,8 @@ export default function DashboardPage() {
         handleWelcomeContinue={flow.handleWelcomeContinue}
         handlePersonaSelect={flow.handlePersonaSelect}
         handlePathSelect={flow.handlePathSelect}
+        welcomeNeedsTap={welcomeNeedsTap}
+        onReplayWelcome={replayWelcome}
         onSkip={() => {
           setCreatorMode("beginner");
 
@@ -568,11 +756,12 @@ export default function DashboardPage() {
       {/* ✅ AT A GLANCE */}
       {showCreatorMeta && (
         <AtAGlance
-          socials={0}
-          offers={0}
-          recurring={0}
-          postsToday={0}
-          steps={startStepsCompleted}
+          socials={socialCount}
+          offers={offerCount}
+          recurring={recurringCount}
+          recurringLabel="Active Recurring Platforms"
+          posts={postsPublishedRead()}
+          steps={stepsReady ? { status: "ready", count: startStepsCompleted } : { status: "loading" }}
         />
       )}
 
@@ -619,7 +808,7 @@ export default function DashboardPage() {
           subtitle="Your foundation. Connect accounts, offers & essential data."
           highlighted={startStepsCompleted >= 1}
         >
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
               plan={cardPlan}
               forceLocked={false}
@@ -679,7 +868,7 @@ export default function DashboardPage() {
 
         {/* CONTENT & OFFERS */}
         <SectionBlock id="dashboard-content-offers" title="Content & Offers" subtitle="Turn your offers into high-performing content.">
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
@@ -722,7 +911,7 @@ export default function DashboardPage() {
 
         {/* RECURRING INCOME & FUNNELS */}
         <SectionBlock id="dashboard-recurring" title="Recurring Income & Funnels" subtitle="Build long-term predictable affiliate income.">
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
@@ -760,7 +949,7 @@ export default function DashboardPage() {
 
         {/* AUDIENCE & GROWTH */}
         <SectionBlock id="dashboard-audience-growth" title="Audience & Growth" subtitle="Find trends, angles & niche opportunities.">
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
@@ -798,7 +987,7 @@ export default function DashboardPage() {
 
         {/* DATA / LEADS / LEARNING */}
         <SectionBlock id="dashboard-data-learning" title="Data, Leads & Learning" subtitle="Track performance, leads and get smarter over time.">
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
   plan={cardPlan}
               forceLocked={lockPaidCards}
@@ -855,7 +1044,7 @@ export default function DashboardPage() {
 
         {/* SYSTEM & ACCOUNT */}
         <SectionBlock id="dashboard-system" title="System & Account" subtitle="Settings, payouts & integrations.">
-          <div className="grid gap-4 md:grid-cols-4">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
             <DashboardCard
               plan={cardPlan}
               forceLocked={false}
@@ -908,7 +1097,7 @@ export default function DashboardPage() {
           title="Coming Soon to Your Dashboard"
           subtitle="Features we’re building to boost your results even further."
         >
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}
@@ -949,7 +1138,7 @@ export default function DashboardPage() {
 
         {/* ELITE ENGINES */}
         <SectionBlock id="dashboard-elite-engines" title="Elite Power Engines" subtitle="Advanced engines — visible to all, unlocked for Elite.">
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 lg:grid-cols-2">
             <DashboardCard
               plan={cardPlan}
               forceLocked={lockPaidCards}

@@ -89,14 +89,14 @@ describe("Basic, Pro, and Elite boundaries", () => {
     assert.equal(effectivePlan("none", "elite"), "elite");
     assert.deepEqual(
       entitlementViewFromResponse(200, { paidPlan: "pro", testPlan: "basic", effectivePlan: "none", testExpiresAt: null }),
-      { status: "error" }
+      { status: "error", reason: "invalid" }
     );
   });
 });
 
 describe("entitlement response consumers", () => {
   it("rejects the old plan field and labels test access separately from a paid plan", () => {
-    assert.deepEqual(entitlementViewFromResponse(200, { plan: "elite" }), { status: "error" });
+    assert.deepEqual(entitlementViewFromResponse(200, { plan: "elite" }), { status: "error", reason: "invalid" });
     const view = entitlementViewFromResponse(200, {
       paidPlan: "none",
       testPlan: "elite",

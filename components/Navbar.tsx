@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { signOut, useSession } from "next-auth/react";
 import { useEffect, useMemo, useState, useCallback } from "react";
+import BrandMark from "./BrandMark";
+import { toggleMobileNav } from "@/lib/dashboard/mobileNav";
 
 export default function Navbar() {
   const pathname = usePathname() || "";
@@ -51,14 +53,19 @@ export default function Navbar() {
       transition={{ duration: 0.5 }}
       className="fixed top-0 left-0 right-0 z-50 backdrop-blur-md bg-slate-950/80 border-b border-slate-800 px-6 py-3 flex items-center justify-between"
     >
-      <Link
-        href="/"
-        className="text-lg md:text-xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 via-amber-300 to-yellow-500"
-      >
-        Autoaffi
-      </Link>
+      <BrandMark className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-[#faf8f3]" />
 
       <div className="flex items-center gap-3">
+        {isDashboard && (
+          <button
+            type="button"
+            className="rounded-full border border-slate-600 px-3 py-1.5 text-sm font-semibold text-slate-100 md:hidden"
+            aria-label="Open menu"
+            onClick={() => toggleMobileNav()}
+          >
+            Menu
+          </button>
+        )}
         {/* ✅ DASHBOARD: authed -> logout */}
         {authed && isDashboard && (
           <button

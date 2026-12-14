@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { nextSpeechStep } from "@/lib/dashboard/speechQueue";
 
 type AISpeechProps = {
   text: string;
@@ -9,8 +10,10 @@ type AISpeechProps = {
   // ✅ force re-speak when this changes
   speechKey?: string;
 
-  // ✅ called when ALL chunks finished
-  onDone?: () => void;
+  /** Called with true only after every chunk has received onend. */
+  onDone?: (completedFully: boolean) => void;
+  onStart?: () => void;
+  onFailed?: () => void;
 };
 
 function pickVoice(synth: SpeechSynthesis) {
@@ -67,8 +70,14 @@ function chunkText(raw: string, maxLen = 160) {
   return out;
 }
 
-export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProps) {
+export default function AISpeech({ text, play, speechKey, onDone, onStart, onFailed }: AISpeechProps) {
   const cancelledRef = useRef(false);
+  const onDoneRef = useRef(onDone);
+  const onStartRef = useRef(onStart);
+  const onFailedRef = useRef(onFailed);
+  onDoneRef.current = onDone;
+  onStartRef.current = onStart;
+  onFailedRef.current = onFailed;
 
   // ✅ Anti-loop guards
   const lastStartedKeyRef = useRef<string>("");      // do not restart same speechKey
@@ -111,25 +120,37 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
     const chunks = chunkText(text, 160);
     if (chunks.length === 0) return;
 
+    let queueStarted = false;
     const speakQueue = () => {
+      if (queueStarted) return;
       // only latest run can speak
       if (cancelledRef.current) return;
       if (speakingRunIdRef.current !== runId) return;
+      queueStarted = true;
 
       const voice = pickVoice(synth);
-      let idx = 0;
+      let endedCount = 0;
+      let settled = false;
+
+      const finishRun = () => {
+        if (settled || cancelledRef.current) return;
+        if (speakingRunIdRef.current !== runId) return;
+        settled = true;
+        onDoneRef.current?.(true);
+      };
+
+      const failRun = () => {
+        if (settled || cancelledRef.current) return;
+        if (speakingRunIdRef.current !== runId) return;
+        settled = true;
+        onFailedRef.current?.();
+      };
 
       const speakNext = () => {
-        if (cancelledRef.current) return;
+        if (settled || cancelledRef.current) return;
         if (speakingRunIdRef.current !== runId) return;
 
-        // finished all chunks
-        if (idx >= chunks.length) {
-          onDone?.();
-          return;
-        }
-
-        const utter = new SpeechSynthesisUtterance(chunks[idx]);
+        const utter = new SpeechSynthesisUtterance(chunks[endedCount]);
         if (voice) utter.voice = voice;
 
         // Premium settings (dina)
@@ -137,28 +158,53 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
         utter.pitch = 1.15;
         utter.volume = 1;
 
+        utter.onstart = () => {
+          onStartRef.current?.();
+        };
+
         utter.onend = () => {
-          if (cancelledRef.current) return;
+          if (settled || cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
-          idx += 1;
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "onend",
+          });
+          if (step === "failed") {
+            failRun();
+            return;
+          }
+          endedCount += 1;
+          if (step === "done") {
+            finishRun();
+            return;
+          }
           // tiny delay helps Safari chain reliably
           window.setTimeout(speakNext, 35);
         };
 
-        utter.onerror = () => {
-          if (cancelledRef.current) return;
+        utter.onerror = (event) => {
+          if (settled || cancelledRef.current) return;
           if (speakingRunIdRef.current !== runId) return;
-          // skip this chunk and continue
-          idx += 1;
-          window.setTimeout(speakNext, 35);
+          const reason = (event as SpeechSynthesisErrorEvent).error;
+          if (reason === "interrupted" || reason === "canceled") return;
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "onerror",
+          });
+          if (step === "failed") failRun();
         };
 
         try {
           synth.speak(utter);
         } catch {
-          // fail safe: move on
-          idx += 1;
-          window.setTimeout(speakNext, 35);
+          const step = nextSpeechStep({
+            chunkCount: chunks.length,
+            completedByOnend: endedCount,
+            event: "speak-threw",
+          });
+          if (step === "failed") failRun();
         }
       };
 
@@ -212,7 +258,7 @@ export default function AISpeech({ text, play, speechKey, onDone }: AISpeechProp
       } catch {}
       voicesHandlerRef.current = null;
     };
-  }, [play, text, speechKey, onDone]);
+  }, [play, text, speechKey]);
 
   return null;
 }

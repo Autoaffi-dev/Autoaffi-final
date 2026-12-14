@@ -22,12 +22,12 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
         headers: { "content-type": "application/json" },
         body: "{}",
       });
-      const body = (await response.json().catch(() => null)) as { url?: string; error?: string } | null;
+      const body = (await response.json().catch(() => null)) as { url?: string } | null;
       if (response.ok && body?.url) {
         window.location.assign(body.url);
         return;
       }
-      setBillingMessage(body?.error || "Billing could not be opened.");
+      setBillingMessage("Billing could not be opened.");
     } catch {
       setBillingMessage("Billing could not be opened.");
     }
@@ -44,7 +44,7 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
 
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-100">
             <span className="rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-              {view.status === "ready" ? paidStatusLabel(view.paidPlan) : label}
+              {view.status === "ready" ? paidStatusLabel(view.paidPlan) : view.status === "loading" ? "Loading" : "Access unavailable"}
             </span>
             {view.status === "ready" && testStatusLabel(view.testPlan) ? (
               <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-200">
@@ -58,6 +58,10 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
               </span>
             )}
           </div>
+
+          {view.status === "error" || (view.status === "ready" && view.paidPlan === "none" && !testStatusLabel(view.testPlan)) ? (
+            <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-slate-300">{label}</p>
+          ) : null}
 
           {beginnerHoursLeft !== null && beginnerHoursLeft > 0 && (
             <p className="mt-1 text-[11px] text-emerald-300/80">

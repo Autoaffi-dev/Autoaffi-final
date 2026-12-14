@@ -250,54 +250,46 @@ export default function LeadEngineCard() {
             </h3>
 
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400">
-              External social lead collection is turned off. Public sources are
-              not fetched, and pasted text is not scored here.
+              External discovery is currently unavailable. Public sources are
+              not fetched, and this is not a count of your opportunities.
             </p>
 
             <p className="mt-2 text-[12px] text-slate-500">
-              Public comments and pasted text are not turned into contacts from
-              this card.
+              Approved sources can be connected one at a time later. Public
+              comments and pasted text are not turned into contacts from this card.
             </p>
           </div>
         </div>
 
-        <div className="mt-4 grid gap-2 sm:grid-cols-4">
-          <div className="rounded-xl border border-white/10 bg-slate-950/35 p-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">
-              Total
-            </p>
-            <p className="mt-1 text-lg font-semibold text-slate-100">
-              {stats.total}
-            </p>
+        {loading ? (
+          <div className="mt-4 grid gap-2 sm:grid-cols-4" aria-label="Loading lead signals">
+            {["Total", "Hot", "Warm", "New"].map((label) => (
+              <div key={label} className="rounded-xl border border-white/10 bg-slate-950/35 p-3">
+                <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">{label}</p>
+                <span className="mt-2 block h-6 w-10 animate-pulse rounded bg-slate-700" />
+              </div>
+            ))}
           </div>
-
-          <div className="rounded-xl border border-red-400/15 bg-red-500/5 p-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-red-300/80">
-              Hot
-            </p>
-            <p className="mt-1 text-lg font-semibold text-red-100">
-              {stats.hot}
-            </p>
+        ) : signals.length > 0 ? (
+          <div className="mt-4 grid gap-2 sm:grid-cols-4">
+            <div className="rounded-xl border border-white/10 bg-slate-950/35 p-3">
+              <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Stored</p>
+              <p className="mt-1 text-lg font-semibold text-slate-100">{stats.total}</p>
+            </div>
+            <div className="rounded-xl border border-red-400/15 bg-red-500/5 p-3">
+              <p className="text-[10px] uppercase tracking-[0.16em] text-red-300/80">Hot</p>
+              <p className="mt-1 text-lg font-semibold text-red-100">{stats.hot}</p>
+            </div>
+            <div className="rounded-xl border border-amber-400/15 bg-amber-500/5 p-3">
+              <p className="text-[10px] uppercase tracking-[0.16em] text-amber-300/80">Warm</p>
+              <p className="mt-1 text-lg font-semibold text-amber-100">{stats.warm}</p>
+            </div>
+            <div className="rounded-xl border border-blue-400/15 bg-blue-500/5 p-3">
+              <p className="text-[10px] uppercase tracking-[0.16em] text-blue-300/80">New</p>
+              <p className="mt-1 text-lg font-semibold text-blue-100">{stats.new}</p>
+            </div>
           </div>
-
-          <div className="rounded-xl border border-amber-400/15 bg-amber-500/5 p-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-amber-300/80">
-              Warm
-            </p>
-            <p className="mt-1 text-lg font-semibold text-amber-100">
-              {stats.warm}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-blue-400/15 bg-blue-500/5 p-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-blue-300/80">
-              New
-            </p>
-            <p className="mt-1 text-lg font-semibold text-blue-100">
-              {stats.new}
-            </p>
-          </div>
-        </div>
+        ) : null}
 
         {error ? (
           <div className="mt-4 rounded-xl border border-red-400/20 bg-red-500/10 p-3 text-sm text-red-200">
@@ -307,17 +299,19 @@ export default function LeadEngineCard() {
 
         <div className="mt-4 space-y-3">
           {loading ? (
-            <div className="rounded-xl border border-white/10 bg-slate-950/40 p-4 text-sm text-slate-400">
-              Loading lead signals...
+            <div className="space-y-3" aria-hidden="true">
+              <div className="h-24 animate-pulse rounded-xl border border-white/10 bg-slate-950/40" />
+              <div className="h-24 animate-pulse rounded-xl border border-white/10 bg-slate-950/40" />
             </div>
           ) : signals.length === 0 ? (
             <div className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
               <p className="text-sm font-medium text-slate-200">
-                No verified first-party signals yet
+                External discovery is currently unavailable
               </p>
               <p className="mt-1 text-[12px] leading-relaxed text-slate-400">
-                Public comments stay hidden. Pasted text is not scored on this
-                card.
+                Nothing here means collection is off. It does not mean you have
+                zero opportunities. Stored first-party signals will appear after
+                a successful read.
               </p>
             </div>
           ) : (

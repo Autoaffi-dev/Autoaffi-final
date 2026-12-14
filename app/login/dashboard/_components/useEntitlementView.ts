@@ -15,7 +15,7 @@ export function useEntitlementView(): EntitlementView {
         if (!mounted) return;
         setView(entitlementViewFromResponse(response.status, body));
       } catch {
-        if (mounted) setView({ status: "error" });
+        if (mounted) setView({ status: "error", reason: "read" });
       }
     }
     void load();

@@ -22,23 +22,28 @@ function ready(
 describe("entitlement view", () => {
   it("keeps loading, errors, and unpaid access distinct from a paid Basic plan", () => {
     assert.equal(entitlementLabel({ status: "loading" }), "Loading");
-    assert.equal(entitlementLabel({ status: "error" }), "Unavailable");
-    assert.equal(entitlementLabel(ready("none")), "No plan");
+    assert.equal(entitlementLabel({ status: "error", reason: "read" }), "We could not check your account access. Paid features stay locked.");
+    assert.equal(entitlementLabel({ status: "error", reason: "auth" }), "Sign in to see your account.");
+    assert.equal(entitlementLabel({ status: "error", reason: "config" }), "Account access is not available right now.");
+    assert.equal(entitlementLabel({ status: "error", reason: "invalid" }), "We could not read the account response. Paid features stay locked.");
+    assert.equal(entitlementLabel(ready("none")), "No paid access");
     assert.equal(entitlementLabel(ready("basic")), "Basic");
     assert.equal(entitlementLabel(ready("none", "elite", "elite")), "No paid plan · Elite test");
     assert.equal(paidStatusLabel("none"), "No paid plan");
     assert.equal(testStatusLabel("elite"), "Elite test");
     assert.equal(effectiveCardPlan({ status: "loading" }), null);
-    assert.equal(effectiveCardPlan({ status: "error" }), null);
+    assert.equal(effectiveCardPlan({ status: "error", reason: "read" }), null);
     assert.equal(effectiveCardPlan(ready("none")), null);
     assert.equal(effectiveCardPlan(ready("none", "pro", "pro")), "pro");
     assert.equal(cardForceLocked(ready("none"), false), true);
-    assert.equal(cardForceLocked({ status: "error" }, false), true);
+    assert.equal(cardForceLocked({ status: "error", reason: "config" }, false), true);
     assert.equal(cardForceLocked(ready("none"), true), false);
     assert.equal(cardForceLocked(ready("none", "elite", "elite"), false), false);
-    assert.deepEqual(entitlementViewFromResponse(500, { error: "ENTITLEMENT_READ_FAILED" }), { status: "error" });
-    assert.deepEqual(entitlementViewFromResponse(401, { error: "UNAUTHORIZED" }), { status: "error" });
-    assert.deepEqual(entitlementViewFromResponse(200, { plan: "none" }), { status: "error" });
+    assert.deepEqual(entitlementViewFromResponse(500, { error: "ENTITLEMENT_READ_FAILED" }), { status: "error", reason: "read" });
+    assert.deepEqual(entitlementViewFromResponse(500, { error: "ENTITLEMENT_CONFIG" }), { status: "error", reason: "config" });
+    assert.deepEqual(entitlementViewFromResponse(401, { error: "UNAUTHORIZED" }), { status: "error", reason: "auth" });
+    assert.deepEqual(entitlementViewFromResponse(200, { plan: "none" }), { status: "error", reason: "invalid" });
+    assert.equal(JSON.stringify(entitlementLabel({ status: "error", reason: "config" })).includes("ENTITLEMENT_"), false);
     assert.deepEqual(entitlementViewFromResponse(200, ready("none")), ready("none"));
     assert.deepEqual(
       entitlementViewFromResponse(200, { paidPlan: "none", testPlan: "elite", effectivePlan: "elite", testExpiresAt: null }),

@@ -55,7 +55,7 @@ export default function DashboardCard({
       `}
     >
       {/* Badge + plan label */}
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {badge && (
             <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
