@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isCronRequestAuthorized } from "@/lib/auth/cronAuth";
+import { mockSocialLeadsAllowed } from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 
@@ -409,14 +410,17 @@ async function sendDailyEmails(dayKey: string) {
 }
 
 async function maybeInsertMockLeadSignals(dayKey: string) {
-  const enableMockLeads = process.env.ENABLE_MOCK_LEADS === "true";
+  const enableMockLeads = mockSocialLeadsAllowed({
+    nodeEnv: process.env.NODE_ENV,
+    vercelEnv: process.env.VERCEL_ENV,
+    flag: process.env.ENABLE_MOCK_LEADS,
+  });
 
   if (!enableMockLeads) {
     return {
       enabled: false,
       inserted: 0,
-      message:
-        "Mock lead signals disabled. Real leads are handled by Social Lead Engine.",
+      message: "Synthetic social leads are disabled. Stored rows are not deleted.",
     };
   }
 

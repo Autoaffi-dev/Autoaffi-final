@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { toCustomerTrackingEventMeta } from "@/lib/affiliate/cj/customerOffer";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
+import { isActionableCustomerLead } from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -243,7 +244,15 @@ export async function GET(req: Request) {
       );
     }
 
-    const socialLeads: NormalizedLead[] = (socialResult.data || []).map(
+    const socialLeads: NormalizedLead[] = (socialResult.data || [])
+      .filter((row: any) =>
+        isActionableCustomerLead({
+          source: row.source,
+          source_platform: row.source_platform,
+          source_type: row.source_type,
+        })
+      )
+      .map(
       (row: any) => {
         const title = safeTitle(
           row.source_title,

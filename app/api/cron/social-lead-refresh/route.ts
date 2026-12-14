@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isCronRequestAuthorized } from "@/lib/auth/cronAuth";
+import {
+  disabledExternalLeadCollection,
+  externalLeadCollectionDecision,
+  LEAD_COLLECTION_DISABLED_STATUS,
+  type ExternalLeadProvider,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -4093,6 +4099,23 @@ export async function GET(req: Request) {
   try {
     if (!checkCronAuth(req)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const leadProviders: ExternalLeadProvider[] = [
+      "youtube",
+      "bluesky",
+      "reddit",
+      "telegram",
+      "mlgs",
+    ];
+    if (leadProviders.some((provider) => !externalLeadCollectionDecision(provider).allowed)) {
+      return NextResponse.json(
+        disabledExternalLeadCollection({
+          route: "/api/cron/social-lead-refresh",
+          providers: leadProviders,
+        }),
+        { status: LEAD_COLLECTION_DISABLED_STATUS }
+      );
     }
 
     const url = new URL(req.url);

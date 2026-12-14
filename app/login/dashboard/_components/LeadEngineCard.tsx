@@ -41,21 +41,6 @@ type LeadSignal = {
   updated_at?: string | null;
 };
 
-type ManualScanResult = {
-  snippet: string;
-  source: string;
-  source_platform?: string;
-  source_type?: string;
-  temperature: LeadTemperature;
-  score: number;
-  why: string[];
-  why_matched?: string[];
-  dm_opener: string;
-  suggested_opener?: string;
-  follow_up: string;
-  status?: LeadStatus;
-};
-
 function tempClasses(temp: LeadTemperature) {
   if (temp === "HOT") {
     return "border-red-400/30 bg-red-500/10 text-red-200";
@@ -161,12 +146,7 @@ function getFollowUp(item: LeadSignal) {
 export default function LeadEngineCard() {
   const [signals, setSignals] = useState<LeadSignal[]>([]);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [statusLoadingId, setStatusLoadingId] = useState<string | null>(null);
-
-  const [input, setInput] = useState("");
-  const [scanLoading, setScanLoading] = useState(false);
-  const [scanResult, setScanResult] = useState<ManualScanResult | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -178,36 +158,6 @@ export default function LeadEngineCard() {
       new: signals.filter((item) => normalizeStatus(item.status) === "new").length,
     };
   }, [signals]);
-
-  async function loadSignals(options?: { soft?: boolean }) {
-    if (options?.soft) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-
-    setError(null);
-
-    try {
-      const res = await fetch("/api/dashboard/lead-engine", {
-        method: "GET",
-        cache: "no-store",
-      });
-
-      const json = await res.json();
-
-      if (!res.ok) {
-        throw new Error(json?.error || "Failed to load lead signals");
-      }
-
-      setSignals(Array.isArray(json.items) ? json.items : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load leads");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }
 
   useEffect(() => {
     let mounted = true;
@@ -241,36 +191,6 @@ export default function LeadEngineCard() {
       mounted = false;
     };
   }, []);
-
-  async function handleScan() {
-    if (!input.trim()) return;
-
-    setScanLoading(true);
-    setScanResult(null);
-    setError(null);
-
-    try {
-      const res = await fetch("/api/dashboard/lead-engine", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ input }),
-      });
-
-      const json = await res.json();
-
-      if (!res.ok) {
-        throw new Error(json?.error || "Failed to analyze lead");
-      }
-
-      setScanResult(json.result);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to analyze lead");
-    } finally {
-      setScanLoading(false);
-    }
-  }
 
   async function updateStatus(id: string, status: LeadStatus) {
     setStatusLoadingId(id);
@@ -317,7 +237,7 @@ export default function LeadEngineCard() {
   }
 
   return (
-    <section className="mb-8 grid gap-4 xl:grid-cols-[1.25fr_0.75fr]">
+    <section className="mb-8">
       <div className="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 shadow-[0_18px_40px_rgba(0,0,0,0.7)]">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div>
@@ -330,30 +250,14 @@ export default function LeadEngineCard() {
             </h3>
 
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400">
-              Real public intent signals from YouTube, Bluesky and Reddit. These
-              leads are scored, deduped and protected by Autoaffi before they
-              appear here.
+              External social lead collection is turned off. Public sources are
+              not fetched, and pasted text is not scored here.
             </p>
 
             <p className="mt-2 text-[12px] text-slate-500">
-              Save strong leads for Lead Manager. Verify the conversation first —
-              do not spam links.
+              Public comments and pasted text are not turned into contacts from
+              this card.
             </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
-              LIVE
-            </span>
-
-            <button
-              type="button"
-              onClick={() => loadSignals({ soft: true })}
-              disabled={refreshing}
-              className="rounded-full border border-white/10 px-3 py-1 text-[11px] text-slate-200 hover:bg-white/5 disabled:opacity-60"
-            >
-              {refreshing ? "Refreshing..." : "Refresh"}
-            </button>
           </div>
         </div>
 
@@ -409,11 +313,11 @@ export default function LeadEngineCard() {
           ) : signals.length === 0 ? (
             <div className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
               <p className="text-sm font-medium text-slate-200">
-                No live lead signals yet
+                No verified first-party signals yet
               </p>
               <p className="mt-1 text-[12px] leading-relaxed text-slate-400">
-                The lead engine is connected. When the cron finds fresh qualified
-                signals, they will appear here.
+                Public comments stay hidden. Pasted text is not scored on this
+                card.
               </p>
             </div>
           ) : (
@@ -604,156 +508,6 @@ export default function LeadEngineCard() {
             })
           )}
         </div>
-      </div>
-
-      <div className="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 shadow-[0_18px_40px_rgba(0,0,0,0.7)]">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs uppercase tracking-[0.22em] text-yellow-300">
-              Lead Scanner
-            </p>
-
-            <h3 className="mt-2 text-lg font-semibold text-slate-100">
-              IG / TikTok / Social Lead Scanner
-            </h3>
-
-            <p className="mt-2 text-sm leading-relaxed text-slate-400">
-              Paste a copied caption, bio, comment, text snippet, username or
-              public link. Autoaffi scores the signal and creates a soft opener.
-            </p>
-
-            <p className="mt-2 text-[12px] text-yellow-300">
-              Best results come from pasted text.
-            </p>
-
-            <p className="mt-1 text-[12px] text-slate-500">
-              Public links may work, but some platforms limit what can be read
-              automatically.
-            </p>
-          </div>
-
-          <span className="rounded-full border border-yellow-400/25 bg-yellow-500/10 px-3 py-1 text-[11px] font-medium text-yellow-200">
-            READY
-          </span>
-        </div>
-
-        <div className="mt-4">
-          <label className="mb-2 block text-[11px] uppercase tracking-[0.18em] text-slate-400">
-            Paste text / username / public link
-          </label>
-
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            rows={5}
-            placeholder="Paste a caption, bio, comment, username or public link here..."
-            className="w-full rounded-xl border border-white/10 bg-slate-950/50 px-4 py-3 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-yellow-400/40"
-          />
-
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={handleScan}
-              disabled={scanLoading || !input.trim()}
-              className="rounded-full border border-yellow-400/40 bg-gradient-to-r from-yellow-400 to-yellow-600 px-4 py-1.5 text-[11px] font-semibold text-slate-900 hover:brightness-110 disabled:opacity-60"
-            >
-              {scanLoading ? "Analyzing..." : "Analyze Lead"}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setInput("");
-                setScanResult(null);
-              }}
-              className="rounded-full border border-white/10 px-4 py-1.5 text-[11px] text-slate-200 hover:bg-white/5"
-            >
-              Clear
-            </button>
-          </div>
-        </div>
-
-        {scanResult && (
-          <div className="mt-4 rounded-xl border border-white/10 bg-slate-950/40 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <span
-                className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold ${tempClasses(
-                  scanResult.temperature
-                )}`}
-              >
-                {scanResult.temperature}
-              </span>
-
-              <span className="text-[11px] text-slate-400">
-                Score {scanResult.score}
-              </span>
-            </div>
-
-            <p className="mt-2 text-[11px] font-medium text-slate-300">
-              {tempSummary(scanResult.temperature)}
-            </p>
-
-            <p className="mt-3 text-[13px] leading-relaxed text-slate-200">
-              {scanResult.snippet}
-            </p>
-
-            <div className="mt-3">
-              <p className="text-[11px] uppercase tracking-[0.16em] text-slate-500">
-                Why this lead was scored this way
-              </p>
-              <ul className="mt-2 space-y-1 text-[11px] text-slate-400">
-                {scanResult.why.slice(0, 4).map((reason, idx) => (
-                  <li key={`${reason}-${idx}`}>• {reason}</li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="mt-4 rounded-lg border border-white/10 bg-slate-900/40 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-300">
-                  Suggested message
-                </p>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText(
-                      "manual-opener",
-                      scanResult.suggested_opener || scanResult.dm_opener
-                    )
-                  }
-                  className="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/10"
-                >
-                  {copied === "manual-opener" ? "Copied ✓" : "Copy"}
-                </button>
-              </div>
-
-              <pre className="mt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-slate-200">
-                {scanResult.suggested_opener || scanResult.dm_opener}
-              </pre>
-            </div>
-
-            <div className="mt-3 rounded-lg border border-white/10 bg-slate-900/40 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-300">
-                  Follow-up
-                </p>
-
-                <button
-                  type="button"
-                  onClick={() => copyText("manual-followup", scanResult.follow_up)}
-                  className="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/10"
-                >
-                  {copied === "manual-followup" ? "Copied ✓" : "Copy"}
-                </button>
-              </div>
-
-              <pre className="mt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-slate-200">
-                {scanResult.follow_up}
-              </pre>
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

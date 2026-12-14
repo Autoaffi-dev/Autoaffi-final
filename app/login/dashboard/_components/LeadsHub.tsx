@@ -146,15 +146,15 @@ const BASE_SOURCE_REGISTRY: LeadsHubSource[] = [
     shortTitle: "Social Lead Engine",
     category: "social",
     status: "connected",
-    badge: "YouTube · Reddit · Bluesky",
+    badge: "External collection off",
     description:
-      "Find social lead candidates from YouTube, Reddit and Bluesky without turning Leads Hub into a spam tool.",
+      "Public social lead collection is turned off. This source does not fetch YouTube, Reddit or Bluesky.",
     whatShowsHere:
-      "Saved, contacted or blocked social candidates from Social Lead Engine will appear here with their original platform status.",
+      "Only a verified first-party signal can appear here. Public comments and pasted text are not listed as leads.",
     nextAction:
-      "Save the right person, post or profile, then follow up manually on the original platform.",
+      "Use QR leads, forms and Business Finder for people who chose to be contacted.",
     routingRule:
-      "Only reviewed Warm or Hot social candidates should move to Contact Manager. Cold noise stays in Leads Hub.",
+      "Public comments and pasted text cannot be sent to Contact Manager.",
     actionLabel: "Open Social Lead Engine",
   },
   {
@@ -332,7 +332,7 @@ const CATEGORIES: Array<{
   {
     id: "social",
     label: "Social",
-    description: "YouTube, Reddit, Bluesky and viral social opportunities.",
+    description: "First-party social signals. Public collection is turned off.",
   },
   {
     id: "opt_in",

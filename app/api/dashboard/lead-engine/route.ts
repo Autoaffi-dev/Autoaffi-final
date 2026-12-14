@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { tryRequireUserId } from "@/lib/auth/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import {
+  isActionableCustomerLead,
+  LEAD_COLLECTION_DISABLED_STATUS,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -202,173 +206,6 @@ function normalizeLeadSignal(row: LeadSignalRow) {
   };
 }
 
-function analyzeIntent(input: string) {
-  const text = input.trim();
-  const lower = text.toLowerCase();
-
-  const positiveRules = [
-    {
-      phrase: "make money online",
-      points: 30,
-      why: "Explicit make-money-online intent",
-    },
-    {
-      phrase: "extra income",
-      points: 25,
-      why: "Explicit extra-income intent",
-    },
-    {
-      phrase: "side hustle",
-      points: 20,
-      why: "Side hustle intent",
-    },
-    {
-      phrase: "need a change",
-      points: 20,
-      why: "Life-change intent",
-    },
-    {
-      phrase: "quit my job",
-      points: 25,
-      why: "Strong transformation intent",
-    },
-    {
-      phrase: "affiliate marketing",
-      points: 15,
-      why: "Affiliate interest detected",
-    },
-    {
-      phrase: "need money",
-      points: 20,
-      why: "Money urgency",
-    },
-    {
-      phrase: "how do i",
-      points: 10,
-      why: "Asking for help",
-    },
-    {
-      phrase: "any advice",
-      points: 10,
-      why: "Open to guidance",
-    },
-    {
-      phrase: "no sales",
-      points: 18,
-      why: "Shows lack of results",
-    },
-    {
-      phrase: "no clicks",
-      points: 18,
-      why: "Shows tracking or conversion problem",
-    },
-    {
-      phrase: "struggling",
-      points: 15,
-      why: "Shows frustration or pain point",
-    },
-    {
-      phrase: "stuck",
-      points: 15,
-      why: "Shows need for guidance",
-    },
-  ];
-
-  const negativeRules = [
-    {
-      phrase: "crypto",
-      points: -10,
-      why: "Crypto-heavy phrasing",
-    },
-    {
-      phrase: "dm me",
-      points: -10,
-      why: "Possible spam-style wording",
-    },
-    {
-      phrase: "link in bio",
-      points: -10,
-      why: "Promotion-heavy wording",
-    },
-    {
-      phrase: "get rich quick",
-      points: -20,
-      why: "Low-quality / hype signal",
-    },
-  ];
-
-  let score = 20;
-  const why: string[] = [];
-
-  for (const rule of positiveRules) {
-    if (lower.includes(rule.phrase)) {
-      score += rule.points;
-      why.push(rule.why);
-    }
-  }
-
-  for (const rule of negativeRules) {
-    if (lower.includes(rule.phrase)) {
-      score += rule.points;
-      why.push(rule.why);
-    }
-  }
-
-  if (text.includes("?")) {
-    score += 8;
-    why.push("Question detected");
-  }
-
-  if (score >= 75) {
-    return {
-      temperature: "HOT" as const,
-      score: Math.min(score, 100),
-      why,
-    };
-  }
-
-  if (score >= 45) {
-    return {
-      temperature: "WARM" as const,
-      score: Math.min(score, 100),
-      why,
-    };
-  }
-
-  return {
-    temperature: "COLD" as const,
-    score: Math.max(score, 0),
-    why,
-  };
-}
-
-function buildDmOpener(
-  input: string,
-  temperature: "HOT" | "WARM" | "COLD"
-) {
-  if (temperature === "HOT") {
-    return `Hey — I saw this and it sounded like you’re actively looking for a real way to improve your income. Totally get that. A simple starting point is one offer, useful content, and tracking so you can see what actually works. Want the simple version?`;
-  }
-
-  if (temperature === "WARM") {
-    return `Hey — I came across this and thought I’d reach out. It sounds like you’re interested in improving your situation and earning online in a more structured way. Want me to send the simple version?`;
-  }
-
-  return `Hey — I saw this. Not sure if it’s relevant, but if you ever want a simple system for content + affiliate growth, I can send the basic version.`;
-}
-
-function buildFollowUp(temperature: "HOT" | "WARM" | "COLD") {
-  if (temperature === "HOT") {
-    return `Quick check — do you want the simple version or the more complete setup? Reply with SIMPLE or FULL and I’ll send the right one.`;
-  }
-
-  if (temperature === "WARM") {
-    return `Quick follow-up — still interested in a simple way to get started online without overcomplicating it?`;
-  }
-
-  return `No stress if now isn’t the right time — but if you want the simple version later, just reply GO and I’ll send it.`;
-}
-
 async function resolveUserId(req: Request) {
   return tryRequireUserId(req);
 }
@@ -436,31 +273,18 @@ export async function GET(req: Request) {
     );
   }
 
-  const allowedSources = new Set([
-    "youtube",
-    "telegram",
-    "reddit",
-    "bluesky",
-    "x",
-    "instagram",
-    "tiktok",
-    "mlgs",
-    "manual_scan",
-  ]);
-
-  const normalizedItems = (data ?? []).map((row) =>
-    normalizeLeadSignal(row as unknown as LeadSignalRow)
-  );
+  const normalizedItems = (data ?? [])
+    .filter((row) =>
+      isActionableCustomerLead({
+        source: (row as { source?: string | null }).source,
+        source_platform: (row as { source_platform?: string | null }).source_platform,
+        source_type: (row as { source_type?: string | null }).source_type,
+      })
+    )
+    .map((row) => normalizeLeadSignal(row as unknown as LeadSignalRow));
 
   const items = normalizedItems
-    .filter((item) => {
-      if (!item.snippet?.trim()) return false;
-
-      const source = item.source.toLowerCase();
-      const sourcePlatform = String(item.source_platform || "").toLowerCase();
-
-      return allowedSources.has(source) || allowedSources.has(sourcePlatform);
-    })
+    .filter((item) => Boolean(item.snippet?.trim()))
     .sort((a, b) => {
       const statusDiff = statusRank(b.status) - statusRank(a.status);
       if (statusDiff !== 0) return statusDiff;
@@ -492,34 +316,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await req.json().catch(() => ({}));
-  const input = String(body?.input ?? "").trim();
-
-  if (!input) {
-    return NextResponse.json({ error: "Missing input" }, { status: 400 });
-  }
-
-  const analysis = analyzeIntent(input);
-
-  const result = {
-    snippet: input,
-    source: "manual_scan",
-    source_platform: "manual_scan",
-    source_type: "manual_scan",
-    temperature: analysis.temperature,
-    score: analysis.score,
-    why: analysis.why.length ? analysis.why : ["General intent detected"],
-    why_matched: analysis.why.length ? analysis.why : ["General intent detected"],
-    dm_opener: buildDmOpener(input, analysis.temperature),
-    suggested_opener: buildDmOpener(input, analysis.temperature),
-    follow_up: buildFollowUp(analysis.temperature),
-    status: "new",
-  };
-
-  return NextResponse.json({
-    ok: true,
-    result,
-  });
+  return NextResponse.json(
+    {
+      ok: false,
+      error: "MANUAL_LEAD_SCAN_DISABLED",
+      state: "disabled",
+    },
+    { status: LEAD_COLLECTION_DISABLED_STATUS }
+  );
 }
 
 export async function PATCH(req: Request) {
@@ -536,6 +340,38 @@ export async function PATCH(req: Request) {
 
   if (!id) {
     return NextResponse.json({ error: "Missing lead id" }, { status: 400 });
+  }
+
+  const existing = await supabaseAdmin
+    .from("lead_signals")
+    .select("id,source,source_platform,source_type")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (existing.error) {
+    return NextResponse.json({ error: existing.error.message }, { status: 500 });
+  }
+
+  if (!existing.data) {
+    return NextResponse.json({ error: "Lead not found" }, { status: 404 });
+  }
+
+  if (
+    !isActionableCustomerLead({
+      source: existing.data.source,
+      source_platform: existing.data.source_platform,
+      source_type: existing.data.source_type,
+    })
+  ) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "LEAD_COLLECTION_DISABLED",
+        state: "disabled",
+      },
+      { status: LEAD_COLLECTION_DISABLED_STATUS }
+    );
   }
 
   const { data, error } = await supabaseAdmin

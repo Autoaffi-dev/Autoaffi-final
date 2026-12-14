@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireUserId } from "@/lib/auth/server";
+import {
+  disabledExternalLeadCollection,
+  externalLeadCollectionDecision,
+  LEAD_COLLECTION_DISABLED_STATUS,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -698,6 +703,16 @@ export async function POST(req: NextRequest) {
       return jsonError("UNAUTHORIZED", 401);
     }
 
+    if (!externalLeadCollectionDecision("youtube").allowed) {
+      return NextResponse.json(
+        disabledExternalLeadCollection({
+          route: "/api/social/youtube/comments",
+          providers: ["youtube"],
+        }),
+        { status: LEAD_COLLECTION_DISABLED_STATUS }
+      );
+    }
+
     if (!YOUTUBE_API_KEY) {
       return jsonError("Missing YOUTUBE_API_KEY in .env.local", 500);
     }
@@ -799,16 +814,20 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    route: "/api/social/youtube/comments",
-    method: "POST",
-    maxCommentAgeDays: MAX_COMMENT_AGE_DAYS,
-    bodyExample: {
-      videoUrl: "https://www.youtube.com/watch?v=VIDEO_ID",
-      maxResults: 50,
-      order: "relevance",
-      save: false,
-    },
-  });
+  if (!externalLeadCollectionDecision("youtube").allowed) {
+    return NextResponse.json(
+      disabledExternalLeadCollection({
+        route: "/api/social/youtube/comments",
+        providers: ["youtube"],
+      }),
+      { status: LEAD_COLLECTION_DISABLED_STATUS }
+    );
+  }
+  return NextResponse.json(
+    disabledExternalLeadCollection({
+      route: "/api/social/youtube/comments",
+      providers: ["youtube"],
+    }),
+    { status: LEAD_COLLECTION_DISABLED_STATUS }
+  );
 }

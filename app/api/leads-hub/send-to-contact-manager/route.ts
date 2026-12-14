@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
+import { socialLeadMayBecomeContact } from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -230,6 +231,16 @@ async function buildSocialContactPayload(params: {
   if (!data) throw new Error("SOCIAL_LEAD_NOT_FOUND");
 
   const row: any = data;
+
+  if (
+    !socialLeadMayBecomeContact({
+      source: row.source,
+      source_platform: row.source_platform,
+      source_type: row.source_type,
+    })
+  ) {
+    throw new Error("PROHIBITED_SOCIAL_LEAD");
+  }
 
   const temperature = normalizeTemperature(row.temperature);
   assertCanRouteToContactManager(temperature);
@@ -569,13 +580,15 @@ export async function POST(req: Request) {
     const status =
       msg === "UNAUTHORIZED"
         ? 401
-        : msg === "COLD_LEADS_CANNOT_BE_ROUTED"
-          ? 400
-          : msg === "TRACKING_SIGNALS_CANNOT_BE_ROUTED_IN_V1"
+        : msg === "PROHIBITED_SOCIAL_LEAD"
+          ? 403
+          : msg === "COLD_LEADS_CANNOT_BE_ROUTED"
             ? 400
-            : msg.includes("NOT_FOUND")
-              ? 404
-              : 500;
+            : msg === "TRACKING_SIGNALS_CANNOT_BE_ROUTED_IN_V1"
+              ? 400
+              : msg.includes("NOT_FOUND")
+                ? 404
+                : 500;
 
     return jsonError(status, {
       ok: false,

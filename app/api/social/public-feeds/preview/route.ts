@@ -1,4 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  disabledExternalLeadCollection,
+  externalLeadCollectionDecision,
+  LEAD_COLLECTION_DISABLED_STATUS,
+  type ExternalLeadProvider,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -1196,6 +1202,17 @@ function summarizeByProvider(signals: PublicPreviewSignal[]) {
 }
 
 export async function GET(req: NextRequest) {
+  const publicProviders: ExternalLeadProvider[] = ["hacker_news", "devto"];
+  if (publicProviders.some((provider) => !externalLeadCollectionDecision(provider).allowed)) {
+    return NextResponse.json(
+      disabledExternalLeadCollection({
+        route: "/api/social/public-feeds/preview",
+        providers: publicProviders,
+      }),
+      { status: LEAD_COLLECTION_DISABLED_STATUS }
+    );
+  }
+
   try {
     const url = new URL(req.url);
 

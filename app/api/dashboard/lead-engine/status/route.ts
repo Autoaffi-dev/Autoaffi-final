@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { tryRequireUserId } from "@/lib/auth/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import {
+  isActionableCustomerLead,
+  LEAD_COLLECTION_DISABLED_STATUS,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,7 +66,7 @@ async function findLeadForUser(params: {
   let query = supabaseAdmin
     .from("lead_signals")
     .select(
-      "id, user_id, external_id, source_platform, source_type, source_url, source_username, source_text, snippet, status, score, temperature, suggested_opener, created_at, updated_at"
+      "id, user_id, external_id, source, source_platform, source_type, source_url, source_username, source_text, snippet, status, score, temperature, suggested_opener, created_at, updated_at"
     )
     .eq("user_id", userId)
     .limit(1);
@@ -103,7 +107,7 @@ async function updateLeadStatus(params: {
     .eq("id", leadId)
     .eq("user_id", userId)
     .select(
-      "id, user_id, external_id, source_platform, source_type, source_url, source_username, source_text, snippet, status, score, temperature, suggested_opener, created_at, updated_at"
+      "id, user_id, external_id, source, source_platform, source_type, source_url, source_username, source_text, snippet, status, score, temperature, suggested_opener, created_at, updated_at"
     )
     .maybeSingle();
 
@@ -171,6 +175,23 @@ export async function POST(req: NextRequest) {
 
     if (!lead) {
       return jsonError("Lead not found for this user", 404);
+    }
+
+    if (
+      !isActionableCustomerLead({
+        source: lead.source,
+        source_platform: lead.source_platform,
+        source_type: lead.source_type,
+      })
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "LEAD_COLLECTION_DISABLED",
+          state: "disabled",
+        },
+        { status: LEAD_COLLECTION_DISABLED_STATUS }
+      );
     }
 
     const updatedLead = await updateLeadStatus({

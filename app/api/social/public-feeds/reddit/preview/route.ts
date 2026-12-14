@@ -1,4 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  disabledExternalLeadCollection,
+  externalLeadCollectionDecision,
+  LEAD_COLLECTION_DISABLED_STATUS,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -892,6 +897,16 @@ function compactSignal(signal: RedditPreviewSignal) {
 }
 
 export async function GET(req: NextRequest) {
+  if (!externalLeadCollectionDecision("reddit").allowed) {
+    return NextResponse.json(
+      disabledExternalLeadCollection({
+        route: "/api/social/public-feeds/reddit/preview",
+        providers: ["reddit"],
+      }),
+      { status: LEAD_COLLECTION_DISABLED_STATUS }
+    );
+  }
+
   try {
     const url = new URL(req.url);
 

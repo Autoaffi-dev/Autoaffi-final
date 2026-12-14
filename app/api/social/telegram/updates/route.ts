@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import {
+  disabledExternalLeadCollection,
+  externalLeadCollectionDecision,
+  LEAD_COLLECTION_DISABLED_STATUS,
+} from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -802,6 +807,16 @@ async function handle(req: NextRequest) {
   try {
     if (!checkInternalAuth(req)) {
       return jsonError("Unauthorized", 401);
+    }
+
+    if (!externalLeadCollectionDecision("telegram").allowed) {
+      return NextResponse.json(
+        disabledExternalLeadCollection({
+          route: "/api/social/telegram/updates",
+          providers: ["telegram"],
+        }),
+        { status: LEAD_COLLECTION_DISABLED_STATUS }
+      );
     }
 
     if (!TELEGRAM_BOT_TOKEN) {
