@@ -650,6 +650,7 @@ export async function POST(req: Request) {
         rightKey: claim.rightKey,
         sourceRecordId: releaseSubject.sourceRecordId,
         recipient: toEmail,
+        inboxId: inbox.id,
       });
       if (!handoff.proceed || !handoff.attemptId) {
         return NextResponse.json(

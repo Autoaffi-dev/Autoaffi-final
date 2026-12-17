@@ -61,6 +61,7 @@ export async function contactReleaseHandoff(input: {
   rightKey: string;
   sourceRecordId: string;
   recipient: string;
+  inboxId?: string | null;
 }): Promise<{ proceed: boolean; reason: string; attemptId: string | null }> {
   if (!contactReleaseCallerActive()) return { proceed: false, reason: "RESERVATION_UNAVAILABLE", attemptId: null };
   const row = await callContactRelease("contact_release_handoff", {
@@ -70,6 +71,7 @@ export async function contactReleaseHandoff(input: {
       right_key: input.rightKey,
       source_record_id: input.sourceRecordId,
       recipient: input.recipient,
+      inbox_id: input.inboxId || "",
     },
   });
   const attemptId = text(row?.attempt_id);

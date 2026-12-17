@@ -23,15 +23,26 @@ export async function POST(req: Request) {
       );
     }
 
-    await recordBusinessEvent({
+    const channel = typeof body?.channel === "string" ? body.channel : "email";
+    if (eventType === "sent" && channel === "email") {
+      return NextResponse.json(
+        { ok: false, error: "RECEIPT_NOT_VERIFIED" },
+        { status: 403 }
+      );
+    }
+
+    const recorded = await recordBusinessEvent({
       userId,
       targetId,
       eventType,
-      channel: body?.channel ?? "email",
+      channel,
       meta: body?.meta ?? null,
     });
+    if (!recorded.saved) {
+      return NextResponse.json({ ok: false, error: "BUSINESS_EVENT_NOT_SAVED" }, { status: 500 });
+    }
 
-    return NextResponse.json({ ok: true, targetId, eventType });
+    return NextResponse.json({ ok: true, targetId, eventType, duplicate: recorded.duplicate });
   } catch (err: any) {
     const msg = err?.message ?? "Unknown error";
     const status = msg === "UNAUTHORIZED" ? 401 : 400;

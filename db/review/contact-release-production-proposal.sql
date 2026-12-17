@@ -55,6 +55,10 @@
 --   contact_release_business_block resolves the owner's pipeline to target_id
 --   an active business_suppressions row blocks first_outreach only
 --   a late sent or reply must not set CLAIMED while that suppression is active
+--   business_event_write, business_suppress_apply, and business_claim_finish
+--   are review functions only. They are not created by this proposal.
+--   A later migration must lock business_targets and write the event,
+--   suppression, claim, and pipeline status in one transaction.
 --   revoke all on those tables and functions from public, anon, authenticated
 --   grant dml/execute to service_role only
 --   enable and force row level security with no client policies

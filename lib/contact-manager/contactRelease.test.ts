@@ -246,18 +246,31 @@ describe("customer contact view", () => {
   });
 
   it("describes each Gmail outcome without asking for another send", () => {
+    const receipt = { ok: true, delivery: "sent", providerMessageId: "gmail-double" };
     assert.equal(
-      interpretContactSend({ ok: true, delivery: "sent", recordSaved: false }).message,
+      interpretContactSend({ ...receipt, recordSaved: false, historySaved: true, finishSaved: true }).message,
       "Gmail accepted the message. The contact record was not updated."
     );
+    const missingHistory = interpretContactSend({ ...receipt, recordSaved: true, historySaved: false, finishSaved: true });
+    assert.equal(missingHistory.message, "Gmail accepted the message. The history was not saved.");
+    assert.equal(missingHistory.complete, false);
+    assert.equal(missingHistory.showContacted, true);
     assert.equal(
-      interpretContactSend({ ok: true, delivery: "sent", historySaved: false }).message,
-      "Gmail accepted the message. The history was not saved."
-    );
-    assert.equal(
-      interpretContactSend({ ok: true, delivery: "sent", finishSaved: false }).message,
+      interpretContactSend({ ...receipt, finishSaved: false }).message,
       "Gmail accepted the message. The status needs to be checked."
     );
+    const blocked = interpretContactSend({ error: "BUSINESS_SUPPRESSED" });
+    assert.equal(blocked.message, "Outreach to this company is blocked. Nothing was sent.");
+    assert.equal(blocked.showContacted, false);
+    assert.equal(blocked.closeSend, true);
+    const logged = interpretContactSend({ ...receipt, recordSaved: true, historySaved: true, finishSaved: true });
+    assert.equal(logged.complete, true);
+    assert.equal(applySendResult({ sentId: "a", selectedId: "a", outcome: blocked }).activeTab, null);
+    assert.equal(applySendResult({ sentId: "a", selectedId: "a", outcome: logged }).activeTab, "contacted");
+    const finder = fs.readFileSync(path.join(process.cwd(), "app/login/dashboard/business-finder/page.tsx"), "utf8");
+    assert.match(finder, /The history was not saved/);
+    assert.match(finder, /Outreach to this company is blocked/);
+    assert.match(finder, /setSendSuccess\(finished && logged\)/);
     assert.match(interpretContactSend({ delivery: "unclear" }).message, /unknown/i);
     assert.match(interpretContactSend({ error: "STOP_HAS_PRIORITY" }).message, /off/i);
     assert.equal(interpretContactSend({ error: "ONE_REPLY_ALREADY_USED" }).closeSend, true);

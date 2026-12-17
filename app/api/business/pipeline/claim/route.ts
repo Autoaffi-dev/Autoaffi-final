@@ -263,176 +263,50 @@ export async function POST(req: Request) {
       );
     }
 
-    const { data: suppressionRows, error: suppressionError } = await supabase
-      .from("business_suppressions")
-      .select("type, reason, suppressed_at, suppressed_until")
-      .eq("target_id", targetId);
-
-    if (suppressionError) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Failed to check suppression state",
-          details: suppressionError.message,
-        },
-        { status: 500 }
-      );
-    }
-
-    const activeSuppression = (suppressionRows ?? []).find((row: any) => {
-      if (!row?.suppressed_until) return true;
-      return new Date(row.suppressed_until).getTime() > Date.now();
+    const { data: claimWrite, error: claimWriteError } = await supabase.rpc("business_claim_finish", {
+      p_owner: userId,
+      p_target: targetId,
     });
-
-    if (activeSuppression) {
+    const claimRow = claimWrite as { ok?: boolean; error?: string; claimMode?: string } | null;
+    if (claimWriteError || !claimRow || claimRow.ok !== true) {
+      const reason = claimRow?.error || claimWriteError?.message || "Failed to create claim";
+      const suppressed = reason === "TARGET_SUPPRESSED";
+      const taken = reason === "CLAIMED_BY_OTHER";
       return NextResponse.json(
         {
           ok: false,
-          error: "Target is suppressed and cannot be claimed",
-          suppression: {
-            type: activeSuppression.type ?? null,
-            reason: activeSuppression.reason ?? null,
-            suppressedAt: activeSuppression.suppressed_at ?? null,
-            suppressedUntil: activeSuppression.suppressed_until ?? null,
-          },
-        },
-        { status: 409 }
-      );
-    }
-
-    const { data: existingClaim, error: claimLookupError } = await supabase
-      .from("business_claims")
-      .select("target_id, claimed_by, claimed_at, last_activity_at")
-      .eq("target_id", targetId)
-      .maybeSingle();
-
-    if (claimLookupError) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Failed to check existing claim",
-          details: claimLookupError.message,
-        },
-        { status: 500 }
-      );
-    }
-
-    if (existingClaim && existingClaim.claimed_by && existingClaim.claimed_by !== userId) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Target is already claimed by another user",
-          availability: "claimed",
+          error: suppressed
+            ? "Target is suppressed and cannot be claimed"
+            : taken
+              ? "Target is already claimed by another user"
+              : reason,
+          availability: taken ? "claimed" : undefined,
           targetId,
         },
-        { status: 409 }
+        { status: suppressed || taken ? 409 : 500 }
       );
     }
+    const claimMode = claimRow.claimMode === "existing" ? "existing" : "created";
 
-    let claimMode: "created" | "existing" = "created";
-
-    if (!existingClaim) {
-      const { error: createClaimError } = await supabase
-        .from("business_claims")
-        .insert({
-          target_id: targetId,
-          claimed_by: userId,
-          claimed_at: nowIso,
-          last_activity_at: nowIso,
-        });
-
-      if (createClaimError) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Failed to create claim",
-            details: createClaimError.message,
-          },
-          { status: 500 }
-        );
-      }
-    } else {
-      claimMode = "existing";
-
-      const { error: touchClaimError } = await supabase
-        .from("business_claims")
-        .update({
-          last_activity_at: nowIso,
-        })
-        .eq("target_id", targetId)
-        .eq("claimed_by", userId);
-
-      if (touchClaimError) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Failed to refresh existing claim",
-            details: touchClaimError.message,
-          },
-          { status: 500 }
-        );
-      }
-    }
-
-    const pipelinePayload = {
-      user_id: userId,
-      target_id: targetId,
-      status: "CLAIMED",
-      score: finalScore,
-      why: finalWhy,
-      contact_strategy: finalContactStrategy,
-      updated_at: nowIso,
-    };
-
-    const { data: existingPipeline, error: existingPipelineError } = await supabase
+    const { error: scoreError } = await supabase
       .from("business_pipeline")
-      .select("id")
+      .update({
+        score: finalScore,
+        why: finalWhy,
+        contact_strategy: finalContactStrategy,
+        updated_at: nowIso,
+      })
       .eq("user_id", userId)
-      .eq("target_id", targetId)
-      .maybeSingle();
-
-    if (existingPipelineError) {
+      .eq("target_id", targetId);
+    if (scoreError) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Failed to check pipeline row",
-          details: existingPipelineError.message,
+          error: "Failed to update pipeline row",
+          details: scoreError.message,
         },
         { status: 500 }
       );
-    }
-
-    if (!existingPipeline) {
-      const { error: createPipelineError } = await supabase
-        .from("business_pipeline")
-        .insert(pipelinePayload);
-
-      if (createPipelineError) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Failed to create pipeline row",
-            details: createPipelineError.message,
-          },
-          { status: 500 }
-        );
-      }
-    } else {
-      const { error: updatePipelineError } = await supabase
-        .from("business_pipeline")
-        .update(pipelinePayload)
-        .eq("id", existingPipeline.id);
-
-      if (updatePipelineError) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Failed to update pipeline row",
-            details: updatePipelineError.message,
-          },
-          { status: 500 }
-        );
-      }
     }
 
     return NextResponse.json({

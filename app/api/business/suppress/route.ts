@@ -93,87 +93,25 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2) Remove existing suppression rows for same target
-    //    so we keep only the latest suppression state
-    const { error: deleteOldSuppressionError } = await supabase
-      .from("business_suppressions")
-      .delete()
-      .eq("target_id", targetId);
-
-    if (deleteOldSuppressionError) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Failed to clear previous suppression state",
-          details: deleteOldSuppressionError.message,
-        },
-        { status: 500 }
-      );
-    }
-
-    // 3) Insert new suppression row
-    const suppressionPayload = {
-      target_id: targetId,
-      type,
-      reason: reason ?? null,
-      suppressed_at: nowIso,
-      suppressed_until: type === "cooldown" ? suppressedUntil : null,
-    };
-
-    const { error: insertSuppressionError } = await supabase
-      .from("business_suppressions")
-      .insert(suppressionPayload);
-
-    if (insertSuppressionError) {
+    const { data: applied, error: applyError } = await supabase.rpc("business_suppress_apply", {
+      p_owner: userId,
+      p_target: targetId,
+      p_type: type,
+      p_reason: reason,
+      p_until: type === "cooldown" ? suppressedUntil : null,
+    });
+    const appliedRow = applied as { ok?: boolean; status?: string } | null;
+    if (applyError || appliedRow?.ok !== true) {
       return NextResponse.json(
         {
           ok: false,
           error: "Failed to create suppression row",
-          details: insertSuppressionError.message,
+          details: applyError?.message ?? "SUPPRESSION_NOT_SAVED",
         },
         { status: 500 }
       );
     }
-
-    // 4) Remove claim(s) for target
-    const { error: deleteClaimError } = await supabase
-      .from("business_claims")
-      .delete()
-      .eq("target_id", targetId);
-
-    if (deleteClaimError) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Failed to remove claim",
-          details: deleteClaimError.message,
-        },
-        { status: 500 }
-      );
-    }
-
-    // 5) Update pipeline rows for this target
-    const nextPipelineStatus =
-      type === "hard" ? "SUPPRESSED" : "COOLDOWN";
-
-    const { error: updatePipelineError } = await supabase
-      .from("business_pipeline")
-      .update({
-        status: nextPipelineStatus,
-        updated_at: nowIso,
-      })
-      .eq("target_id", targetId);
-
-    if (updatePipelineError) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Failed to update pipeline rows",
-          details: updatePipelineError.message,
-        },
-        { status: 500 }
-      );
-    }
+    const nextPipelineStatus = appliedRow.status === "COOLDOWN" ? "COOLDOWN" : "SUPPRESSED";
 
     return NextResponse.json({
       ok: true,

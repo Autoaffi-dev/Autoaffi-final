@@ -47,6 +47,30 @@ export function localContactReleaseTarget(): { host: string; port: string } | nu
   return { host: resolved, port };
 }
 
+export async function callLocalBusiness(
+  functionName: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const allowed = new Set(["business_event_write", "business_suppress_apply", "business_claim_finish"]);
+  if (!allowed.has(functionName)) throw new Error("CONTACT_RELEASE_SQL_FAILED");
+  const target = localContactReleaseTarget();
+  if (!target) throw new Error("CONTACT_RELEASE_SQL_FAILED");
+  const textArg = (value: unknown) => {
+    if (value == null) return "null";
+    return `'${String(value).replace(/'/g, "''")}'`;
+  };
+  let statement = "";
+  if (functionName === "business_event_write") {
+    const meta = dollarQuote(JSON.stringify(args.p_meta ?? {}));
+    statement = `select public.business_event_write(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)}, ${textArg(args.p_kind)}, ${args.p_channel == null ? "null" : textArg(args.p_channel)}, ${meta}::jsonb);`;
+  } else if (functionName === "business_suppress_apply") {
+    statement = `select public.business_suppress_apply(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)}, ${textArg(args.p_type)}, ${args.p_reason == null ? "null" : textArg(args.p_reason)}, ${args.p_until == null ? "null" : `${textArg(args.p_until)}::timestamptz`});`;
+  } else {
+    statement = `select public.business_claim_finish(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)});`;
+  }
+  return JSON.parse(await runPsql(target, statement)) as unknown;
+}
+
 export async function callLocalContactRelease(
   functionName: string,
   args: Record<string, unknown>

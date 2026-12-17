@@ -1440,6 +1440,9 @@ setSelectedTemplate("staff_income");
     const claimData = await claimRes.json().catch(() => null);
 
     if (!claimRes.ok || !claimData?.ok) {
+      if (claimData?.error === "Target is suppressed and cannot be claimed") {
+        throw new Error("Outreach to this company is blocked. Nothing was sent.");
+      }
       throw new Error(
         claimData?.details ||
           claimData?.error ||
@@ -1480,28 +1483,57 @@ setSelectedTemplate("staff_income");
     });
 
     const sendData = await sendRes.json().catch(() => null);
+    const list = sendData?.deliveries;
+    const one = Array.isArray(list) && list.length === 1 ? list[0] : null;
+    const id = sendData?.sent?.providerMessageId;
+    const accepted =
+      one?.state === "sent" &&
+      typeof sendData.sent?.to === "string" &&
+      sendData.sent.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase() &&
+      typeof id === "string" && id.trim().length > 0 &&
+      one.providerMessageId === id &&
+      typeof one.to === "string" &&
+      one.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase();
 
-    if (!sendData || sendData.error === "sent") {
-      throw new Error("The outcome is unknown. Do not send again.");
-    }
-
-    if (!sendRes.ok || !sendData.ok) {
-      throw new Error(
-        sendData.message ||
-          sendData.details ||
-          sendData.error ||
-          "Some recipients stayed blocked. Do not send the group again."
-      );
+    if (!accepted) {
+      if (sendData?.sent || (Array.isArray(list) && list.some((item: { state?: string } | null) => item?.state === "sent"))) {
+        throw new Error("Check the delivery status. Do not send again.");
+      }
+      if (!sendRes.ok && sendData?.ok === false && sendData.error === "BUSINESS_SUPPRESSED" && (!list || one?.state === "BUSINESS_SUPPRESSED")) {
+        throw new Error("Outreach to this company is blocked. Nothing was sent.");
+      }
+      if (
+        !sendData ||
+        sendData.ok ||
+        sendData.error === "sent" ||
+        sendData.error === "BUSINESS_SUPPRESSED" ||
+        sendData.error === "DELIVERY_UNCLEAR" ||
+        sendData.error === "DELIVERY_UNRESOLVED"
+      ) {
+        throw new Error("The outcome is unknown. Do not send again.");
+      }
+      throw new Error(sendData.message || sendData.error || "The outcome is unknown. Do not send again.");
     }
 
     setLastSentTargetKey(targetKey);
     setLastSentAtMs(Date.now());
-    setSendSuccess(true);
+    const finished = sendRes.ok && sendData.ok === true && !sendData.error &&
+      sendData.finishSaved === true && one.finishSaved === true;
+    const logged = sendData.historySaved === true && one.historySaved === true;
+    setSendSuccess(finished && logged);
     setSendMessage(
-      `Tracked outreach sent successfully to ${recipientEmail}. The email was sent through your connected Gmail inbox and logged inside Autoaffi.`
+      !finished
+        ? "Gmail accepted the message. The status needs to be checked. Do not send again."
+        : !logged
+        ? "Gmail accepted the message. The history was not saved. Do not send again."
+        : "Gmail accepted the message. Autoaffi saved it in your history."
     );
 
-    await Promise.all([loadSummary(), loadPipeline(), loadEmailStatus()]);
+    try {
+      await Promise.all([loadSummary(), loadPipeline(), loadEmailStatus()]);
+    } catch {
+      // The Gmail result above stays visible when the later refresh fails.
+    }
   } catch (err: any) {
     setSendMessage(
       humanizeSendError(err?.message || "Failed to continue tracked outreach.")

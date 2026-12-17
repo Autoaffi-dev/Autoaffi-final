@@ -1519,6 +1519,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
       const outcome = interpretContactSend({
         ok: json.ok,
         delivery: json.delivery,
+        providerMessageId: json.sent?.providerMessageId,
         recordSaved: json.recordSaved,
         historySaved: json.historySaved,
         finishSaved: json.finishSaved,
@@ -1551,15 +1552,13 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
       }
       if (result.activeTab) setActiveTab(result.activeTab);
       if (result.statusText) {
-        if (json.ok && json.delivery === "sent" && json.recordSaved !== false && json.historySaved !== false && json.finishSaved !== false) {
-          setSendSuccess(result.statusText);
-        } else {
-          setSendError(result.statusText);
-        }
+        if (outcome.complete) setSendSuccess(result.statusText);
+        else setSendError(result.statusText);
       }
-      if (result.statusText && json.ok && json.delivery === "sent") {
+      if (result.statusText && outcome.complete) {
+        const sentId = item.id;
         window.setTimeout(() => {
-          setSendSuccess(null);
+          if (selectedIdRef.current === sentId) setSendSuccess(null);
         }, 2500);
       }
     } catch {

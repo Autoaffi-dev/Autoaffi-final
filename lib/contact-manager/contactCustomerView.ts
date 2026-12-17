@@ -148,43 +148,54 @@ export function textPreparedToCopy(
 export function interpretContactSend(input: {
   ok?: boolean;
   delivery?: string | null;
+  providerMessageId?: string | null;
   recordSaved?: boolean;
   historySaved?: boolean;
   finishSaved?: boolean;
   error?: string | null;
-}): { closeSend: boolean; clearDraft: boolean; message: string } {
+}) {
   const error = String(input.error || "");
+  const closed = { closeSend: true, clearDraft: true, showContacted: false, complete: false };
+  const editable = { closeSend: false, clearDraft: false, showContacted: false, complete: false };
+  const unknown = { ...closed, message: "The outcome is unknown. Do not send again." };
+  const receipt = typeof input.providerMessageId === "string" && input.providerMessageId.trim().length > 0;
+
+  if (input.delivery === "sent" && input.ok === true && !error && receipt) {
+    const accepted = { ...closed, showContacted: input.recordSaved === true && input.finishSaved !== false };
+    if (input.finishSaved === false) {
+      return { ...closed, message: "Gmail accepted the message. The status needs to be checked." };
+    }
+    if (input.recordSaved === false) {
+      return { ...closed, message: "Gmail accepted the message. The contact record was not updated." };
+    }
+    if (input.historySaved === false) {
+      return { ...accepted, message: "Gmail accepted the message. The history was not saved." };
+    }
+    if (input.recordSaved !== true || input.historySaved !== true || input.finishSaved !== true) {
+      return { ...closed, message: "Gmail accepted the message. The status needs to be checked." };
+    }
+    return { ...accepted, complete: true, message: "Gmail accepted the message." };
+  }
+  if (error === "BUSINESS_SUPPRESSED") {
+    return { ...closed, message: "Outreach to this company is blocked. Nothing was sent." };
+  }
   if (error === "STOP_HAS_PRIORITY" || error === "ONE_REPLY_ALREADY_USED") {
-    return { closeSend: true, clearDraft: true, message: "Sending and contact prompts are off." };
+    return { ...closed, message: "Sending and contact prompts are off." };
   }
   if (error === "MESSAGE_REQUIRED") {
-    return { closeSend: false, clearDraft: false, message: "Write the reply before sending. Nothing was sent." };
+    return { ...editable, message: "Write the reply before sending. Nothing was sent." };
   }
   if (error === "MESSAGE_NOT_A_REPLY") {
-    return { closeSend: false, clearDraft: false, message: "Write the reply before sending. The saved question and private notes were not sent." };
+    return { ...editable, message: "Write the reply before sending. Nothing was sent. The saved question and private notes were not sent." };
   }
-  if (input.delivery === "sent" && input.finishSaved === false) {
-    return { closeSend: true, clearDraft: true, message: "Gmail accepted the message. The status needs to be checked." };
-  }
-  if (input.ok === true && input.delivery === "sent" && input.recordSaved === false) {
-    return { closeSend: true, clearDraft: true, message: "Gmail accepted the message. The contact record was not updated." };
-  }
-  if (input.ok === true && input.historySaved === false) {
-    return { closeSend: true, clearDraft: true, message: "Gmail accepted the message. The history was not saved." };
-  }
-  if (input.delivery === "unclear" || input.delivery === "unconfirmed" || error === "DELIVERY_UNCLEAR" || error === "DELIVERY_UNRESOLVED") {
-    return { closeSend: true, clearDraft: true, message: "The outcome is unknown. Do not send again." };
-  }
-  if (input.ok === true && input.delivery === "sent") {
-    return { closeSend: true, clearDraft: true, message: "Gmail accepted the message." };
-  }
-  return { closeSend: true, clearDraft: true, message: "The outcome is unknown. Do not send again." };
+  if (receipt || input.delivery || input.ok === true) return unknown;
+  return unknown;
 }
 
 export function applySendResult(input: {
   sentId: string;
   selectedId: string | null;
-  outcome: { closeSend: boolean; message: string };
+  outcome: { closeSend: boolean; showContacted?: boolean; message: string };
 }): {
   updateSelection: boolean;
   activeTab: "contacted" | null;
@@ -194,7 +205,7 @@ export function applySendResult(input: {
   const stillSelected = input.selectedId === input.sentId;
   return {
     updateSelection: stillSelected,
-    activeTab: stillSelected && input.outcome.closeSend ? "contacted" : null,
+    activeTab: stillSelected && input.outcome.showContacted === true ? "contacted" : null,
     statusText: stillSelected ? input.outcome.message : null,
     clearUpdating: stillSelected,
   };

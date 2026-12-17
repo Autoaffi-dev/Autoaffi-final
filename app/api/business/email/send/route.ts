@@ -95,6 +95,7 @@ async function rememberAcceptedReceipt(input: {
   userId: string;
   pipelineId: string;
   recipient: string;
+  inboxId: string;
   inboxEmail: string | null;
   attemptId: string | null;
   providerMessageId: string;
@@ -117,6 +118,7 @@ async function rememberAcceptedReceipt(input: {
     attemptId: input.attemptId,
     pipelineId: input.pipelineId,
     recipient: input.recipient,
+    inboxId: input.inboxId,
     inboxEmail: input.inboxEmail,
     source: "business_finder",
   };
@@ -581,6 +583,7 @@ export async function POST(req: Request) {
         rightKey: item.recipient,
         sourceRecordId: item.sourceRecordId,
         recipient: item.recipient,
+        inboxId: inbox.id,
       });
       if (!handoff.proceed) {
         deliveries.push({ to: item.recipient, state: handoff.reason || "blocked", finishSaved: false, historySaved: false, providerMessageId: null, providerThreadId: null });
@@ -628,6 +631,7 @@ export async function POST(req: Request) {
             userId,
             pipelineId: item.sourceRecordId,
             recipient: item.recipient,
+            inboxId: inbox.id,
             inboxEmail: inbox.email,
             attemptId: handoff.attemptId,
             providerMessageId: receipt.id,

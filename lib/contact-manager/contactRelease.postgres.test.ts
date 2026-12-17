@@ -150,7 +150,20 @@ registerHooks({
           };
           return api;
         }
-        export function createClient() { return { from(table) { return builder(table); } }; }
+        export function createClient() {
+          return {
+            from(table) { return builder(table); },
+            async rpc(name, args) {
+              const hook = globalThis.__contactReleaseRpc;
+              if (typeof hook !== "function") return { data: null, error: { message: "RPC_MISSING" } };
+              try {
+                return { data: await hook(name, args || {}), error: null };
+              } catch (error) {
+                return { data: null, error: { message: String(error && error.message || error) } };
+              }
+            },
+          };
+        }
       `,
     };
   },
@@ -167,6 +180,53 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
+
+function openSession() {
+  const child = spawn("/usr/bin/psql", ["--no-psqlrc", "-q", "-A", "-v", "ON_ERROR_STOP=1"], {
+    env: pgEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  let closed = false;
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stderr.on("data", (chunk) => { err += chunk; });
+  child.on("close", () => { closed = true; });
+  return {
+    query(sql: string, timeoutMs = 4000) {
+      const statement = sql.trim().endsWith(";") ? sql.trim() : `${sql.trim()};`;
+      const mark = `MARK_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+      const start = out.length;
+      const errStart = err.length;
+      child.stdin.write(`${statement}\n\\echo ${mark}\n`);
+      return new Promise<string>((resolve, reject) => {
+        const timer = setInterval(() => {
+          const slice = out.slice(start);
+          const at = slice.indexOf(mark);
+          if (at >= 0) {
+            clearInterval(timer);
+            resolve(slice.slice(0, at).trim());
+            return;
+          }
+          if (closed) {
+            clearInterval(timer);
+            reject(new Error(err.slice(errStart).trim() || "SESSION_CLOSED"));
+          }
+        }, 15);
+        setTimeout(() => {
+          clearInterval(timer);
+          reject(new Error(`SESSION_TIMEOUT ${err.slice(-180)}`));
+        }, timeoutMs);
+      });
+    },
+    close() {
+      child.stdin.end();
+      child.kill();
+    },
+  };
+}
 
 function psql(statement: string): string {
   const result = spawnSync("/usr/bin/psql", ["-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", statement], {
@@ -217,7 +277,10 @@ function resetRoute() {
       public.contact_recipient_stops,
       public.contact_manager_items,
       public.business_pipeline,
-      public.business_suppressions
+      public.business_suppressions,
+      public.business_targets,
+      public.business_claims,
+      public.business_events
   `);
 }
 
@@ -267,9 +330,13 @@ function allowBusiness(pipeline = PIPELINE, recipient = "shop@example.com") {
   psql(`insert into public.contact_permitted_actions (user_id, channel, recipient_identity, action)
     values ('${USER_A}', 'email', '${recipient}', 'first_outreach')
     on conflict do nothing`);
+  psql(`insert into public.business_targets (id) values ('target-${pipeline}') on conflict do nothing`);
   psql(`insert into public.business_pipeline (id, user_id, target_id, status)
     values ('${pipeline}', '${USER_A}', 'target-${pipeline}', 'CLAIMED')
     on conflict (id) do update set user_id = excluded.user_id, target_id = excluded.target_id`);
+  psql(`insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at)
+    values ('target-${pipeline}', '${USER_A}', now(), now())
+    on conflict (target_id) do update set claimed_by = excluded.claimed_by, last_activity_at = excluded.last_activity_at`);
   state.tables.business_pipeline = state.tables.business_pipeline || [];
   state.tables.business_pipeline.push({
     id: pipeline,
@@ -311,7 +378,14 @@ before(async () => {
   const applied = spawnSync("/usr/bin/psql", ["-v", "ON_ERROR_STOP=1", "-f", SQL], { encoding: "utf8", env: pgEnv() });
   if (applied.status !== 0) throw new Error(`CONTACT_RELEASE_SQL_APPLY_FAILED ${applied.stderr || applied.stdout || ""}`);
   const { setContactReleaseCallerForTests } = await import("./contactReleaseClient");
-  const { callLocalContactRelease } = await import("./contactReleaseLocalCall");
+  const { callLocalContactRelease, callLocalBusiness } = await import("./contactReleaseLocalCall");
+  (globalThis as typeof globalThis & { __contactReleaseRpc?: (name: string, args: Record<string, unknown>) => Promise<unknown> }).__contactReleaseRpc = async (name, args) => {
+    if (state.failNextEvent && name === "business_event_write") {
+      state.failNextEvent = false;
+      throw new Error("EVENT_STORE_FAILED");
+    }
+    return callLocalBusiness(name, args);
+  };
   setContactReleaseCallerForTests(async (name, args) => {
     if (name === "contact_release_handoff" && beforeHandoff) await beforeHandoff(args.payload as { recipient?: string });
     if (name === "contact_release_finish" && state.dropFinish) {
@@ -393,6 +467,12 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.notEqual(psqlStatus("set role authenticated; insert into public.contact_recipient_stops (user_id, channel, recipient_identity) values ('" + USER_A + "', 'email', 'ada@example.com');"), 0);
     assert.notEqual(psqlStatus("set role anon; select public.contact_release_decide('{}'::jsonb, false);"), 0);
     assert.equal(psqlStatus("set role service_role; select public.contact_release_decide('{}'::jsonb, false);"), 0);
+    assert.equal(psql("select has_function_privilege('anon', 'public.business_event_write(uuid,text,text,text,jsonb)', 'execute')"), "f");
+    assert.equal(psql("select has_function_privilege('authenticated', 'public.business_suppress_apply(uuid,text,text,text,timestamptz)', 'execute')"), "f");
+    assert.equal(psql("select has_function_privilege('service_role', 'public.business_event_write(uuid,text,text,text,jsonb)', 'execute')"), "t");
+    assert.equal(psql("select has_function_privilege('service_role', 'public.business_claim_finish(uuid,text)', 'execute')"), "t");
+    assert.equal(psql("select has_function_privilege('anon', 'public.business_lock_target(text)', 'execute')"), "f");
+    assert.equal(psql("select has_function_privilege('service_role', 'public.business_lock_target(text)', 'execute')"), "f");
     const columns = psql(`select string_agg(column_name, ',' order by column_name) from information_schema.columns where table_schema = 'public' and table_name = 'contact_release_stranded'`);
     assert.equal(columns.includes("recipient"), false);
   });
@@ -828,6 +908,8 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     });
     state.gmailStatus = 200;
     state.gmailBody = {};
+    psql(`insert into public.business_targets (id) values ('target-${PIPELINE}') on conflict do nothing`);
+    psql(`insert into public.business_claims (target_id, claimed_by) values ('target-${PIPELINE}', '${USER_A}') on conflict do nothing`);
     psql(`insert into public.business_pipeline (id, user_id, target_id, status)
       values ('${PIPELINE}', '${USER_A}', 'target-${PIPELINE}', 'CLAIMED')`);
     const unread = await business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
@@ -1047,8 +1129,24 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal((logged as { meta: { providerThreadId: string } }).meta.providerThreadId, "thread-double");
     const events = await import("../../app/api/business/events/log/route");
     const loggedOnce = await events.POST(request("https://autoaffi.test/api/business/events/log", USER_A, logged));
-    assert.equal(loggedOnce.status, 200);
-    assert.equal(state.inserts.filter((row) => row.table === "business_events").length, 1);
+    assert.equal(loggedOnce.status, 403);
+    assert.equal((await loggedOnce.json()).error, "RECEIPT_NOT_VERIFIED");
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-double'"), "1");
+    const manual = await events.POST(request("https://autoaffi.test/api/business/events/log", USER_A, {
+      targetId: `target-${PIPELINE}`,
+      eventType: "sent",
+      channel: "dm",
+      meta: { note: "manual" },
+    }));
+    assert.equal(manual.status, 200);
+    state.failNextEvent = true;
+    const failedWrite = await events.POST(request("https://autoaffi.test/api/business/events/log", USER_A, {
+      targetId: `target-${PIPELINE}`,
+      eventType: "reply",
+      channel: "email",
+      meta: {},
+    }));
+    assert.notEqual(failedWrite.status, 200);
     const { getReplyStateForUser } = await import("../business/db/eventsRepo");
     state.tables.business_events = [{ user_id: USER_A, target_id: "target-1", event_type: "stop", channel: "email", meta: {}, created_at: "2030-01-01T00:00:00.000Z" }];
     const reply = await getReplyStateForUser({ userId: USER_A, targetId: "target-1" });
@@ -1162,20 +1260,26 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal(opened.status, 200, JSON.stringify(openedBody));
     assert.equal(openedBody.sent.providerMessageId, "gmail-double");
     assert.equal(gmailCalls, 2);
-    const saved = state.inserts.filter((row) => row.table === "business_events" && row.payload.event_type === "sent");
-    assert.equal(saved.length, 1);
-    assert.equal((saved[0].payload.meta as { providerMessageId: string; recipient: string }).providerMessageId, "gmail-double");
-    assert.equal((saved[0].payload.meta as { recipient: string }).recipient, "fresh@example.com");
-    assert.equal(saved[0].payload.target_id, `target-${fresh}`);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-double' and meta->>'recipient' = 'fresh@example.com'"), "1");
+    assert.equal(psql("select target_id from public.business_events where meta->>'providerMessageId' = 'gmail-double'"), `target-${fresh}`);
     const repeat = await import("../business/services/eventsService");
-    await repeat.recordBusinessEvent({
+    const freshAttempt = psql("select attempt_id::text from public.contact_send_reservations where right_key = 'fresh@example.com'");
+    const replay = await repeat.recordBusinessEvent({
       userId: USER_A,
-      targetId: target,
+      targetId: `target-${fresh}`,
       eventType: "sent",
       channel: "email",
-      meta: { providerMessageId: "gmail-double", attemptId: "same-attempt", recipient: "shop@example.com" },
+      meta: {
+        providerMessageId: "gmail-double",
+        providerThreadId: "thread-double",
+        attemptId: freshAttempt,
+        inboxId: INBOX,
+        pipelineId: fresh,
+        recipient: "fresh@example.com",
+      },
     });
-    assert.equal(state.inserts.filter((row) => row.table === "business_events" && row.payload.event_type === "sent").length, 1);
+    assert.equal(replay.duplicate, true);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-double'"), "1");
     const mismatched = psql(`select public.contact_release_finish(jsonb_build_object(
       'actor_id', '${USER_A}', 'action', 'first_outreach', 'right_key', 'shop@example.com', 'state', 'sent',
       'attempt_id', (select attempt_id::text from public.contact_send_reservations where right_key = 'shop@example.com'),
@@ -1185,38 +1289,11 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal(psql("select provider_message_id from public.contact_send_reservations where right_key = 'shop@example.com'"), "gmail-double");
 
     const { getReplyStateForUser } = await import("../business/db/eventsRepo");
-    for (const kind of ["stop", "no", "bounce"] as const) {
-      const lead = `lead-${kind}`;
-      state.tables.business_suppressions = [];
-      state.tables.business_events = [];
-      state.updates = [];
-      await repeat.recordBusinessEvent({ userId: USER_A, targetId: lead, eventType: kind, channel: "email", meta: {} });
-      state.tables.business_events = [
-        { user_id: USER_A, target_id: lead, event_type: "sent", channel: "email", meta: { providerMessageId: `old-${kind}` }, created_at: "2031-01-01T00:00:00.000Z" },
-        { user_id: USER_A, target_id: lead, event_type: kind, channel: "email", meta: {}, created_at: "2030-01-01T00:00:00.000Z" },
-      ];
-      const closed = await getReplyStateForUser({ userId: USER_A, targetId: lead });
-      assert.equal(closed.shouldStopOutreach, true, kind);
-      assert.equal(closed.shouldFollowUp, false, kind);
-      const before = state.updates.filter((row) => row.payload.status === "CLAIMED").length;
-      await repeat.recordBusinessEvent({
-        userId: USER_A,
-        targetId: lead,
-        eventType: "sent",
-        channel: "email",
-        meta: { providerMessageId: `late-${kind}`, attemptId: kind },
-      });
-      await repeat.recordBusinessEvent({ userId: USER_A, targetId: lead, eventType: "reply", channel: "email", meta: {} });
-      assert.equal(state.updates.filter((row) => row.payload.status === "CLAIMED").length, before, kind);
-      assert.equal(state.tables.business_events.some((row) => (row.meta as { providerMessageId?: string } | undefined)?.providerMessageId === `late-${kind}`), true);
-    }
     state.tables.business_suppressions = [{ target_id: "lead-stop", type: "hard", suppressed_until: null }];
-    const claimedBefore = state.updates.filter((row) => row.payload.status === "CLAIMED").length;
-    await Promise.all([
-      repeat.recordBusinessEvent({ userId: USER_A, targetId: "lead-stop", eventType: "sent", channel: "email", meta: { providerMessageId: "concurrent-sent", attemptId: "concurrent" } }),
-      repeat.recordBusinessEvent({ userId: USER_A, targetId: "lead-stop", eventType: "reply", channel: "email", meta: {} }),
-    ]);
-    assert.equal(state.updates.filter((row) => row.payload.status === "CLAIMED").length, claimedBefore);
+    state.tables.business_events = [{ user_id: USER_A, target_id: "lead-stop", event_type: "sent", channel: "email", meta: { providerMessageId: "old" }, created_at: "2031-01-01T00:00:00.000Z" }];
+    const closedLead = await getReplyStateForUser({ userId: USER_A, targetId: "lead-stop" });
+    assert.equal(closedLead.shouldStopOutreach, true);
+    assert.equal(closedLead.shouldFollowUp, false);
     state.tables.business_suppressions = [{ target_id: "expired-lead", suppressed_until: "2000-01-01T00:00:00.000Z" }];
     state.tables.business_events = [{ user_id: USER_A, target_id: "expired-lead", event_type: "sent", channel: "email", meta: {}, created_at: "2031-01-01T00:00:00.000Z" }];
     const expiredState = await getReplyStateForUser({ userId: USER_A, targetId: "expired-lead" });
@@ -1262,10 +1339,8 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.notEqual(firstBody.deliveries[1].state, "sent");
     assert.notEqual(firstBody.error, "sent");
     assert.equal(gmailCalls, 1);
-    const firstRows = state.inserts.filter((row) => row.table === "business_events" && row.payload.event_type === "sent");
-    assert.equal(firstRows.length, 1);
-    assert.equal(firstRows[0].payload.target_id, `target-${left}`);
-    assert.equal((firstRows[0].payload.meta as { providerMessageId: string }).providerMessageId, "gmail-a");
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-a'"), "1");
+    assert.equal(psql("select target_id from public.business_events where meta->>'providerMessageId' = 'gmail-a'"), `target-${left}`);
 
     beforeHandoff = async () => {
       psql(`insert into public.business_suppressions (target_id, type, reason, suppressed_until)
@@ -1284,9 +1359,8 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.notEqual(reverseBody.deliveries[0].state, "sent");
     assert.equal(reverseBody.deliveries[1].state, "sent");
     assert.equal(gmailCalls, 2);
-    const reverseRows = state.inserts.filter((row) => row.table === "business_events" && (row.payload.meta as { providerMessageId?: string }).providerMessageId === "gmail-d");
-    assert.equal(reverseRows.length, 1);
-    assert.equal(reverseRows[0].payload.target_id, `target-${fourth}`);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-d'"), "1");
+    assert.equal(psql("select target_id from public.business_events where meta->>'providerMessageId' = 'gmail-d'"), `target-${fourth}`);
 
     const fifth = "55555555-5555-4555-8555-555555555555";
     const sixth = "55555555-5555-4555-8555-555555555556";
@@ -1303,19 +1377,43 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     }));
     assert.equal((await both.json()).ok, true);
     assert.equal(gmailCalls, 4);
-    const pair = state.inserts.filter((row) => row.table === "business_events" && ["gmail-e", "gmail-f"].includes(String((row.payload.meta as { providerMessageId?: string }).providerMessageId)));
-    assert.equal(pair.length, 2);
-    assert.equal(pair[0].payload.target_id, `target-${fifth}`);
-    assert.equal(pair[1].payload.target_id, `target-${sixth}`);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' in ('gmail-e', 'gmail-f')"), "2");
+    assert.equal(psql("select target_id from public.business_events where meta->>'providerMessageId' = 'gmail-e'"), `target-${fifth}`);
+    assert.equal(psql("select target_id from public.business_events where meta->>'providerMessageId' = 'gmail-f'"), `target-${sixth}`);
     const { recordBusinessEvent } = await import("../business/services/eventsService");
-    await recordBusinessEvent({
+    const attemptE = psql("select attempt_id::text from public.contact_send_reservations where recipient_identity = 'e@example.com'");
+    const sameReceipt = await recordBusinessEvent({
       userId: USER_A,
       targetId: `target-${fifth}`,
       eventType: "sent",
       channel: "email",
-      meta: { providerMessageId: "gmail-e", attemptId: "repeat-e", recipient: "e@example.com" },
+      meta: {
+        providerMessageId: "gmail-e",
+        providerThreadId: "thread-gmail-e",
+        attemptId: attemptE,
+        inboxId: INBOX,
+        pipelineId: fifth,
+        recipient: "e@example.com",
+      },
     });
-    assert.equal(state.inserts.filter((row) => (row.payload.meta as { providerMessageId?: string } | undefined)?.providerMessageId === "gmail-e").length, 1);
+    assert.equal(sameReceipt.duplicate, true);
+    assert.equal(sameReceipt.saved, true);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-e'"), "1");
+    await assert.rejects(() => recordBusinessEvent({
+      userId: USER_A,
+      targetId: `target-${fifth}`,
+      eventType: "sent",
+      channel: "email",
+      meta: {
+        providerMessageId: "gmail-other",
+        providerThreadId: "thread-gmail-e",
+        attemptId: attemptE,
+        inboxId: INBOX,
+        pipelineId: fifth,
+        recipient: "e@example.com",
+      },
+    }));
+    assert.equal(psql("select count(*) from public.business_events where meta->>'attemptId' = '" + attemptE + "'"), "1");
 
     const seventh = "55555555-5555-4555-8555-555555555557";
     allowBusiness(seventh, "g@example.com");
@@ -1330,7 +1428,7 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     const retriedBody = await retried.json();
     assert.equal(retried.status, 200, JSON.stringify(retriedBody));
     assert.equal(gmailCalls, 5);
-    assert.equal(state.inserts.filter((row) => (row.payload.meta as { providerMessageId?: string } | undefined)?.providerMessageId === "gmail-g").length, 1);
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-g'"), "1");
     assert.equal(retriedBody.historySaved, true);
 
     const eighth = "55555555-5555-4555-8555-555555555558";
@@ -1347,7 +1445,7 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.notEqual(unknownBody.error, "sent");
     assert.equal(unknownBody.deliveries[0].state, "unclear");
     assert.equal(gmailCalls, 6);
-    assert.equal(state.inserts.filter((row) => row.payload.target_id === `target-${eighth}`).length, 0);
+    assert.equal(psql(`select count(*) from public.business_events where target_id = 'target-${eighth}'`), "0");
   });
 
   it("rejects an explicit send false, a contradictory claim, and a missing final state", async () => {
@@ -1422,6 +1520,278 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal(sendRoute.includes("do_not_contact_reason.eq."), false);
     assert.match(updateRoute, /keepOpenContact/);
     assert.match(sendRoute, /keepOpenContact/);
+  });
+
+  it("locks the company so a stop and a late receipt cannot pass each other", async () => {
+    resetRoute();
+    const kinds = ["stop", "no", "bounce"] as const;
+    const followers = ["sent", "reply"] as const;
+    let pipe = 0;
+    for (const kind of kinds) {
+      for (const follower of followers) {
+        for (const stopFirst of [true, false]) {
+          pipe += 1;
+          const id = `77777777-7777-4777-8777-${String(pipe).padStart(12, "0")}`;
+          const target = `race-${kind}-${follower}-${stopFirst ? "stop" : "late"}`;
+          const attempt = `88888888-8888-4888-8888-${String(pipe).padStart(12, "0")}`;
+          psql(`insert into public.business_targets (id) values ('${target}')`);
+          psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${id}', '${USER_A}', '${target}', 'CLAIMED')`);
+          psql(`insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at) values ('${target}', '${USER_A}', now(), now())`);
+          if (follower === "sent") {
+            psql(`insert into public.contact_send_reservations (
+              user_id, channel, action, right_key, recipient_identity, source_type, source_record_id, state,
+              attempt_id, provider_message_id, provider_thread_id, delivery_target_id, delivery_inbox_id
+            ) values (
+              '${USER_A}', 'email', 'first_outreach', 'race-${pipe}@example.com', 'race-${pipe}@example.com', 'business-finder', '${id}', 'sent',
+              '${attempt}', 'gmail-race-${pipe}', 'thread-race-${pipe}', '${target}', '${INBOX}'
+            )`);
+          }
+          const stopSql = `select public.business_event_write('${USER_A}'::uuid, '${target}', '${kind}', 'email', '{}'::jsonb)::text`;
+          const followMeta = follower === "sent"
+            ? `{"attemptId":"${attempt}","inboxId":"${INBOX}","providerMessageId":"gmail-race-${pipe}","providerThreadId":"thread-race-${pipe}","pipelineId":"${id}","recipient":"race-${pipe}@example.com"}`
+            : "{}";
+          const followSql = `select public.business_event_write('${USER_A}'::uuid, '${target}', '${follower}', 'email', '${followMeta}'::jsonb)::text`;
+          const first = openSession();
+          const second = openSession();
+          try {
+            await first.query("begin");
+            await first.query(stopFirst ? stopSql : followSql);
+            let finished = false;
+            const pending = second.query(`begin; ${stopFirst ? followSql : stopSql}; commit`).then((value) => {
+              finished = true;
+              return value;
+            });
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            assert.equal(finished, false, `${kind} ${follower} ${stopFirst}`);
+            await first.query("commit");
+            await pending;
+            assert.equal(psql(`select status from public.business_pipeline where target_id = '${target}'`), "SUPPRESSED");
+            assert.equal(psql(`select count(*) from public.business_suppressions where target_id = '${target}' and suppressed_until is null`), "1");
+            if (follower === "sent") {
+              assert.equal(psql(`select count(*) from public.business_events where target_id = '${target}' and event_type = 'sent'`), "1");
+            }
+          } finally {
+            first.close();
+            second.close();
+          }
+        }
+      }
+    }
+
+    psql(`insert into public.business_targets (id) values ('other-owner-target')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${PIPELINE_NEW}', '${USER_B}', 'other-owner-target', 'CLAIMED')`);
+    psql(`insert into public.business_claims (target_id, claimed_by) values ('other-owner-target', '${USER_B}')`);
+    psql(`select public.business_event_write('${USER_B}'::uuid, 'other-owner-target', 'reply', 'email', '{}'::jsonb)`);
+    assert.equal(psql("select status from public.business_pipeline where target_id = 'other-owner-target'"), "CLAIMED");
+
+    const expiredId = "99999999-9999-4999-8999-999999999999";
+    psql(`insert into public.business_targets (id) values ('expired-target')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${expiredId}', '${USER_A}', 'expired-target', 'COOLDOWN')`);
+    psql(`insert into public.business_claims (target_id, claimed_by) values ('expired-target', '${USER_A}')`);
+    psql(`insert into public.business_suppressions (target_id, type, reason, suppressed_until) values ('expired-target', 'cooldown', 'old', now() - interval '1 minute')`);
+    psql(`select public.business_event_write('${USER_A}'::uuid, 'expired-target', 'reply', 'email', '{}'::jsonb)`);
+    assert.equal(psql("select status from public.business_pipeline where target_id = 'expired-target'"), "CLAIMED");
+
+    psql(`insert into public.business_suppressions (target_id, type, reason, suppressed_until) values ('rollback-target', 'hard', 'keep-me', null)`);
+    psql(`insert into public.business_targets (id) values ('rollback-target')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${CONTACT}', '${USER_A}', 'rollback-target', 'SUPPRESSED')`);
+    const rollback = openSession();
+    try {
+      await rollback.query("begin");
+      await rollback.query(`select public.business_suppress_apply('${USER_A}'::uuid, 'rollback-target', 'cooldown', 'changed', now() + interval '1 day')`);
+      await rollback.query("rollback");
+    } finally {
+      rollback.close();
+    }
+    assert.equal(psql("select reason from public.business_suppressions where target_id = 'rollback-target'"), "keep-me");
+
+    const attemptSame = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const attemptOther = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    psql(`insert into public.business_targets (id) values ('receipt-target')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${CONTACT_OLD}', '${USER_A}', 'receipt-target', 'CLAIMED')`);
+    psql(`insert into public.business_claims (target_id, claimed_by) values ('receipt-target', '${USER_A}')`);
+    for (const [attempt, message, recipient] of [
+      [attemptSame, "gmail-same", "same@example.com"],
+      [attemptOther, "gmail-other-attempt", "other-attempt@example.com"],
+    ] as const) {
+      psql(`insert into public.contact_send_reservations (
+        user_id, channel, action, right_key, recipient_identity, source_type, source_record_id, state,
+        attempt_id, provider_message_id, provider_thread_id, delivery_target_id, delivery_inbox_id
+      ) values (
+        '${USER_A}', 'email', 'first_outreach', '${recipient}', '${recipient}', 'business-finder', '${CONTACT_OLD}', 'sent',
+        '${attempt}', '${message}', 'thread-${message}', 'receipt-target', '${INBOX}'
+      )`);
+    }
+    const receiptSql = (attempt: string, message: string, recipient: string) =>
+      `select public.business_event_write('${USER_A}'::uuid, 'receipt-target', 'sent', 'email', '{"attemptId":"${attempt}","inboxId":"${INBOX}","providerMessageId":"${message}","providerThreadId":"thread-${message}","pipelineId":"${CONTACT_OLD}","recipient":"${recipient}"}'::jsonb)::text`;
+    const one = openSession();
+    const two = openSession();
+    try {
+      await Promise.all([
+        one.query(receiptSql(attemptSame, "gmail-same", "same@example.com")),
+        two.query(receiptSql(attemptSame, "gmail-same", "same@example.com")),
+      ]);
+    } finally {
+      one.close();
+      two.close();
+    }
+    assert.equal(psql("select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-same'"), "1");
+    const storedId = psql("select id::text from public.business_events where meta->>'providerMessageId' = 'gmail-same'");
+    assert.equal(psql(`select public.business_event_write('${USER_A}'::uuid, 'receipt-target', 'sent', 'email', '{"attemptId":"${attemptSame}","inboxId":"${INBOX}","providerMessageId":"gmail-same","providerThreadId":"thread-gmail-same","pipelineId":"${CONTACT_OLD}","recipient":"same@example.com"}'::jsonb)->>'id'`), storedId);
+    assert.notEqual(psqlStatus(`select public.business_event_write('${USER_A}'::uuid, 'receipt-target', 'sent', 'email', '{"attemptId":"${attemptSame}","inboxId":"${INBOX}","providerMessageId":"gmail-conflict","providerThreadId":"thread-gmail-same","pipelineId":"${CONTACT_OLD}","recipient":"same@example.com"}'::jsonb)`), 0);
+    psql(receiptSql(attemptOther, "gmail-other-attempt", "other-attempt@example.com"));
+    assert.equal(psql("select count(*) from public.business_events where target_id = 'receipt-target' and event_type = 'sent'"), "2");
+
+    allowBusiness();
+    psql(`insert into public.contact_send_reservations (
+      user_id, channel, action, right_key, recipient_identity, source_type, source_record_id, state
+    ) values (
+      '${USER_A}', 'email', 'first_outreach', 'shop@example.com', 'shop@example.com', 'business-finder', '${PIPELINE}', 'reserved'
+    )`);
+    const holder = openSession();
+    const handoff = openSession();
+    try {
+      await holder.query("begin");
+      await holder.query(`select public.business_suppress_apply('${USER_A}'::uuid, 'target-${PIPELINE}', 'hard', 'explicit_stop', null)`);
+      let handed = false;
+      const waiting = handoff.query(`select public.contact_release_handoff(jsonb_build_object(
+        'actor_id', '${USER_A}', 'action', 'first_outreach', 'right_key', 'shop@example.com',
+        'source_record_id', '${PIPELINE}', 'recipient', 'shop@example.com', 'inbox_id', '${INBOX}'
+      ))->>'reason'`).then((value) => {
+        handed = true;
+        return value;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      assert.equal(handed, false);
+      await holder.query("commit");
+      assert.match(await waiting, /BUSINESS_SUPPRESSED/);
+    } finally {
+      holder.close();
+      handoff.close();
+    }
+  });
+
+  it("keeps one history row when two sessions confirm different Gmail ids", async () => {
+    const callsBefore = gmailCalls;
+    psql(`create or replace function public.review_receipt_try(p_target text, p_message text, p_attempt text, p_pipeline text, p_recipient text, p_thread text)
+      returns text language plpgsql as $try$
+      begin
+        perform public.business_event_write(
+          '${USER_A}'::uuid, p_target, 'sent', 'email',
+          jsonb_build_object(
+            'attemptId', p_attempt,
+            'inboxId', '${INBOX}',
+            'providerMessageId', p_message,
+            'providerThreadId', p_thread,
+            'pipelineId', p_pipeline,
+            'recipient', p_recipient
+          )
+        );
+        return 'accepted';
+      exception when others then
+        return sqlerrm;
+      end $try$`);
+    const orders = [
+      { name: "correct-first", first: "kept", second: "other" },
+      { name: "conflict-first", first: "other", second: "kept" },
+    ] as const;
+    let pipe = 0;
+    for (const order of orders) {
+      pipe += 1;
+      const id = `abababab-abab-4bab-8bab-${String(pipe).padStart(12, "0")}`;
+      const target = `conflict-${order.name}`;
+      const attempt = `bbbbbbbb-bbbb-4bbb-8bbb-${String(pipe).padStart(12, "0")}`;
+      const recipient = `conflict-${pipe}@example.com`;
+      const thread = `thread-kept-${pipe}`;
+      psql(`insert into public.business_targets (id) values ('${target}')`);
+      psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${id}', '${USER_A}', '${target}', 'CLAIMED')`);
+      psql(`insert into public.business_claims (target_id, claimed_by) values ('${target}', '${USER_A}')`);
+      psql(`insert into public.contact_send_reservations (
+        user_id, channel, action, right_key, recipient_identity, source_type, source_record_id, state,
+        attempt_id, provider_message_id, provider_thread_id, delivery_target_id, delivery_inbox_id
+      ) values (
+        '${USER_A}', 'email', 'first_outreach', '${recipient}', '${recipient}', 'business-finder', '${id}', 'sent',
+        '${attempt}', 'gmail-kept-${pipe}', '${thread}', '${target}', '${INBOX}'
+      )`);
+      const writeSql = (message: string) =>
+        `select public.review_receipt_try('${target}', '${message}', '${attempt}', '${id}', '${recipient}', '${thread}')`;
+      const messageFor = (side: "kept" | "other") => side === "kept" ? `gmail-kept-${pipe}` : `gmail-other-${pipe}`;
+      const first = openSession();
+      const second = openSession();
+      try {
+        await first.query("begin");
+        let firstResult = "";
+        if (order.first === "other") {
+          await first.query(`select 1 from public.contact_send_reservations where attempt_id = '${attempt}'::uuid for update`);
+        } else {
+          firstResult = await first.query(writeSql(messageFor("kept")));
+        }
+        let finished = false;
+        const pending = second.query(writeSql(messageFor(order.second))).then((value) => {
+          finished = true;
+          return value;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        assert.equal(finished, false, order.name);
+        if (order.first === "other") firstResult = await first.query(writeSql(messageFor("other")));
+        await first.query("commit");
+        const secondResult = await pending;
+        assert.match(firstResult, order.first === "kept" ? /accepted/ : /RECEIPT_CONFLICT/, order.name);
+        assert.match(secondResult, order.second === "kept" ? /accepted/ : /RECEIPT_CONFLICT/, order.name);
+      } finally {
+        first.close();
+        second.close();
+      }
+      assert.equal(psql(`select count(*) from public.business_events where target_id = '${target}'`), "1", order.name);
+      assert.equal(psql(`select meta->>'providerMessageId' from public.business_events where target_id = '${target}'`), `gmail-kept-${pipe}`, order.name);
+      assert.equal(psql(`select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-other-${pipe}'`), "0", order.name);
+    }
+    assert.equal(gmailCalls, callsBefore);
+  });
+
+  it("stops the Contact Manager route when a business suppression arrives before handoff", async () => {
+    resetRoute();
+    seedInbox();
+    allowBusiness();
+    seedContact({
+      id: CONTACT,
+      user_id: USER_A,
+      source_type: "business-finder",
+      source_record_id: PIPELINE,
+      email: "shop@example.com",
+      name: "Shop",
+      status: "new",
+      do_not_contact: false,
+      do_not_contact_reason: null,
+      notes: "PRIVATE_TEST_17",
+      is_archived: false,
+    });
+    const callsBefore = gmailCalls;
+    beforeHandoff = async () => {
+      psql(`insert into public.business_suppressions (target_id, type, reason, suppressed_until)
+        values ('target-${PIPELINE}', 'hard', 'explicit_stop', null)`);
+    };
+    const contact = await import("../../app/api/contact-manager/send-email/route");
+    const first = await contact.POST(request("https://autoaffi.test/api/contact-manager/send-email", USER_A, {
+      contactId: CONTACT,
+      message: "We can visit on Friday.",
+    }));
+    const firstBody = await first.json();
+    assert.equal(first.status, 403, JSON.stringify(firstBody));
+    assert.equal(firstBody.error, "BUSINESS_SUPPRESSED");
+    assert.equal(gmailCalls, callsBefore);
+    assert.equal(psql("select state from public.contact_send_reservations where right_key = 'shop@example.com'"), "stopped");
+    beforeHandoff = null;
+    const second = await contact.POST(request("https://autoaffi.test/api/contact-manager/send-email", USER_A, {
+      contactId: CONTACT,
+      message: "We can visit on Friday.",
+    }));
+    const secondBody = await second.json();
+    assert.equal(second.status, 403, JSON.stringify(secondBody));
+    assert.equal(secondBody.error, "BUSINESS_SUPPRESSED");
+    assert.equal(gmailCalls, callsBefore);
+    assert.equal(psql("select state from public.contact_send_reservations where right_key = 'shop@example.com'"), "stopped");
+    assert.equal(psql("select count(*) from public.contact_recipient_stops"), "0");
   });
 
   it("keeps the form promises and the profile client from requesting a reply", () => {

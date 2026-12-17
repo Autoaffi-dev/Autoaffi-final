@@ -46,15 +46,46 @@ create table if not exists public.business_pipeline (
   id uuid primary key,
   user_id uuid not null,
   target_id text,
-  status text
+  status text,
+  updated_at timestamptz
 );
 
 create table if not exists public.business_suppressions (
   target_id text not null,
   type text,
   reason text,
+  suppressed_at timestamptz,
   suppressed_until timestamptz
 );
+
+create table if not exists public.business_targets (
+  id text primary key
+);
+
+create table if not exists public.business_claims (
+  target_id text primary key,
+  claimed_by uuid not null,
+  claimed_at timestamptz,
+  last_activity_at timestamptz
+);
+
+create table if not exists public.business_events (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  target_id text not null,
+  event_type text not null,
+  channel text,
+  meta jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists business_once_per_attempt
+  on public.business_events (user_id, (meta->>'attemptId'))
+  where event_type = 'sent' and channel = 'email';
+
+create unique index if not exists business_once_per_receipt
+  on public.business_events (user_id, (meta->>'inboxId'), (meta->>'providerMessageId'))
+  where event_type = 'sent' and channel = 'email';
 
 create table if not exists public.contact_recipient_stops (
   user_id uuid not null,
@@ -119,6 +150,8 @@ create table if not exists public.contact_send_reservations (
   attempt_deadline timestamptz,
   provider_message_id text,
   provider_thread_id text,
+  delivery_target_id text,
+  delivery_inbox_id text,
   updated_at timestamptz not null default now(),
   primary key (user_id, channel, action, right_key),
   constraint contact_send_reservations_channel check (channel = 'email'),
@@ -488,6 +521,9 @@ declare
   request_id uuid;
   binding text;
   attempt uuid;
+  inbox_id text;
+  delivery_target text;
+  block_reason text;
 begin
   begin
     actor := (payload->>'actor_id')::uuid;
@@ -607,19 +643,72 @@ begin
     return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'PURPOSE_NOT_VERIFIED');
   end if;
 
-  if chosen_action = 'first_outreach' and public.contact_release_business_block(actor, source_record) is not null then
-    update public.contact_send_reservations
-      set state = 'stopped', updated_at = now()
-    where user_id = actor
-      and channel = 'email'
-      and action = chosen_action
-      and right_key = payload->>'right_key'
-      and state = 'reserved';
-    return jsonb_build_object(
-      'ok', false,
-      'proceed', false,
-      'reason', public.contact_release_business_block(actor, source_record)
-    );
+  if chosen_action = 'first_outreach' then
+    inbox_id := btrim(coalesce(payload->>'inbox_id', ''));
+    if inbox_id = '' then
+      update public.contact_send_reservations
+        set state = 'unclear', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'INBOX_NOT_CONFIRMED');
+    end if;
+    select pipeline.target_id into delivery_target
+    from public.business_pipeline as pipeline
+    where pipeline.user_id = actor
+      and pipeline.id::text = source_record;
+    if delivery_target is null or btrim(delivery_target) = '' then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'TARGET_NOT_CONFIRMED');
+    end if;
+    begin
+      perform public.business_lock_target(delivery_target);
+    exception when others then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'TARGET_NOT_CONFIRMED');
+    end;
+    select bindings.recipient_identity into binding
+    from public.contact_address_bindings as bindings
+    where bindings.user_id = actor
+      and bindings.source_type = 'business-finder'
+      and bindings.source_record_id = source_record
+      and bindings.channel = 'email'
+      and bindings.confirmed_by = 'server';
+    if binding is distinct from existing_recipient then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'ADDRESS_NOT_CONFIRMED');
+    end if;
+    block_reason := public.contact_release_business_block(actor, source_record);
+    if block_reason is not null then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', block_reason);
+    end if;
   end if;
 
   attempt := gen_random_uuid();
@@ -627,6 +716,8 @@ begin
     set state = 'delivering',
         attempt_id = attempt,
         attempt_deadline = now() + interval '2 minutes',
+        delivery_target_id = delivery_target,
+        delivery_inbox_id = nullif(inbox_id, ''),
         updated_at = now()
   where user_id = actor
     and channel = 'email'
@@ -1017,6 +1108,282 @@ where state = 'delivering'
   and attempt_deadline is not null
   and attempt_deadline < now();
 
+create or replace function public.business_lock_target(p_target text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if p_target is null or btrim(p_target) = '' then
+    raise exception 'TARGET_NOT_CONFIRMED';
+  end if;
+  perform 1 from public.business_targets where id = p_target for update;
+  if not found then
+    raise exception 'TARGET_NOT_CONFIRMED';
+  end if;
+end;
+$$;
+
+create or replace function public.business_event_write(
+  p_owner uuid,
+  p_target text,
+  p_kind text,
+  p_channel text,
+  p_meta jsonb
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  m jsonb := coalesce(p_meta, '{}'::jsonb);
+  receipt boolean := p_kind = 'sent' and p_channel = 'email';
+  prior public.business_events%rowtype;
+  attempt public.contact_send_reservations%rowtype;
+  event_id uuid;
+  stamp timestamptz;
+  hard_stop boolean;
+  on_hold boolean;
+begin
+  if p_owner is null or p_kind is null or p_kind not in ('sent', 'reply', 'stop', 'no', 'bounce')
+     or jsonb_typeof(m) <> 'object' then
+    raise exception 'INVALID_BUSINESS_EVENT';
+  end if;
+  if p_kind = 'sent' and (p_channel is null or p_channel not in ('email', 'dm', 'form')) then
+    raise exception 'CHANNEL_REQUIRED';
+  end if;
+
+  if receipt then
+    if m ? 'providerThreadId' and jsonb_typeof(m->'providerThreadId') not in ('string', 'null') then
+      raise exception 'INVALID_THREAD_ID';
+    end if;
+    if exists (
+      select 1
+      from unnest(array['attemptId', 'inboxId', 'providerMessageId', 'pipelineId', 'recipient']) as keys(k)
+      where jsonb_typeof(m->k) is distinct from 'string'
+         or btrim(m->>k) = ''
+         or btrim(m->>k) <> m->>k
+    ) then
+      raise exception 'INCOMPLETE_RECEIPT';
+    end if;
+    select * into strict attempt
+    from public.contact_send_reservations as reservations
+    where reservations.user_id = p_owner
+      and reservations.channel = 'email'
+      and reservations.action = 'first_outreach'
+      and reservations.source_type = 'business-finder'
+      and reservations.source_record_id = m->>'pipelineId'
+      and reservations.attempt_id::text = m->>'attemptId'
+      and reservations.delivery_target_id = p_target
+      and reservations.delivery_inbox_id = m->>'inboxId'
+      and reservations.recipient_identity = lower(m->>'recipient')
+      and reservations.right_key = reservations.recipient_identity
+    for update;
+    if attempt.state not in ('sent', 'delivering')
+       or (attempt.state = 'sent' and attempt.provider_message_id is distinct from m->>'providerMessageId')
+       or (attempt.state = 'delivering' and attempt.provider_message_id is not null and attempt.provider_message_id is distinct from m->>'providerMessageId')
+       or (attempt.provider_thread_id is not null and attempt.provider_thread_id is distinct from m->>'providerThreadId')
+    then
+      raise exception 'RECEIPT_CONFLICT';
+    end if;
+    m := jsonb_set(m, '{recipient}', to_jsonb(attempt.recipient_identity));
+  end if;
+
+  perform public.business_lock_target(p_target);
+  stamp := clock_timestamp();
+  perform 1
+  from public.business_pipeline as pipeline
+  where pipeline.user_id = p_owner
+    and pipeline.target_id = p_target
+    and (receipt is not true or pipeline.id::text = m->>'pipelineId')
+  for update;
+  if not found then
+    raise exception 'TARGET_NOT_CONFIRMED';
+  end if;
+
+  insert into public.business_events (user_id, target_id, event_type, channel, meta, created_at)
+  values (p_owner, p_target, p_kind, p_channel, m, stamp)
+  on conflict do nothing
+  returning id into event_id;
+  if event_id is null then
+    if receipt is not true then
+      raise exception 'EVENT_NOT_SAVED';
+    end if;
+    select * into prior
+    from public.business_events as events
+    where events.user_id = p_owner
+      and events.target_id = p_target
+      and events.event_type = 'sent'
+      and events.channel = 'email'
+      and events.meta->>'attemptId' = m->>'attemptId'
+      and events.meta->>'inboxId' = m->>'inboxId'
+      and events.meta->>'providerMessageId' = m->>'providerMessageId'
+      and (events.meta->>'providerThreadId') is not distinct from (m->>'providerThreadId')
+      and events.meta->>'pipelineId' = m->>'pipelineId'
+      and events.meta->>'recipient' = m->>'recipient';
+    if not found then
+      raise exception 'RECEIPT_CONFLICT';
+    end if;
+    return jsonb_build_object('saved', true, 'duplicate', true, 'id', prior.id);
+  end if;
+
+  select exists (
+      select 1 from public.business_suppressions
+      where target_id = p_target and suppressed_until is null
+    ),
+    exists (
+      select 1 from public.business_suppressions
+      where target_id = p_target and suppressed_until > stamp
+    )
+  into hard_stop, on_hold;
+  if p_kind in ('stop', 'no', 'bounce') then
+    if not hard_stop then
+      insert into public.business_suppressions (target_id, type, reason, suppressed_at, suppressed_until)
+      values (
+        p_target,
+        'hard',
+        case p_kind
+          when 'stop' then 'explicit_stop'
+          when 'no' then 'negative_reply_no'
+          else 'bounce_invalid_contact'
+        end,
+        stamp,
+        null
+      );
+    end if;
+    hard_stop := true;
+  end if;
+  if hard_stop or on_hold then
+    update public.business_pipeline
+      set status = case when hard_stop then 'SUPPRESSED' else 'COOLDOWN' end,
+          updated_at = stamp
+    where target_id = p_target
+      and user_id = p_owner;
+    delete from public.business_claims
+    where target_id = p_target
+      and claimed_by = p_owner;
+  else
+    update public.business_claims
+      set last_activity_at = stamp
+    where target_id = p_target
+      and claimed_by = p_owner;
+    if found then
+      update public.business_pipeline
+        set status = 'CLAIMED',
+            updated_at = stamp
+      where user_id = p_owner
+        and target_id = p_target;
+    end if;
+  end if;
+  return jsonb_build_object('saved', true, 'duplicate', false, 'id', event_id);
+end;
+$$;
+
+create or replace function public.business_suppress_apply(
+  p_owner uuid,
+  p_target text,
+  p_type text,
+  p_reason text,
+  p_until timestamptz
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  next_status text;
+begin
+  if p_owner is null or p_type not in ('hard', 'cooldown') then
+    raise exception 'INVALID_SUPPRESSION';
+  end if;
+  if p_type = 'cooldown' and p_until is null then
+    raise exception 'COOLDOWN_UNTIL_REQUIRED';
+  end if;
+  perform public.business_lock_target(p_target);
+  if not exists (
+    select 1 from public.business_pipeline
+    where user_id = p_owner and target_id = p_target
+  ) then
+    raise exception 'TARGET_NOT_CONFIRMED';
+  end if;
+  next_status := case when p_type = 'hard' then 'SUPPRESSED' else 'COOLDOWN' end;
+  delete from public.business_suppressions where target_id = p_target;
+  insert into public.business_suppressions (target_id, type, reason, suppressed_at, suppressed_until)
+  values (
+    p_target,
+    p_type,
+    nullif(btrim(coalesce(p_reason, '')), ''),
+    clock_timestamp(),
+    case when p_type = 'hard' then null else p_until end
+  );
+  delete from public.business_claims where target_id = p_target;
+  update public.business_pipeline
+    set status = next_status,
+        updated_at = clock_timestamp()
+  where target_id = p_target;
+  return jsonb_build_object('ok', true, 'status', next_status);
+end;
+$$;
+
+create or replace function public.business_claim_finish(p_owner uuid, p_target text)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  stamp timestamptz := clock_timestamp();
+  other_owner uuid;
+  mode text := 'created';
+begin
+  if p_owner is null then
+    raise exception 'OWNER_MISMATCH';
+  end if;
+  perform public.business_lock_target(p_target);
+  if exists (
+    select 1 from public.business_suppressions
+    where target_id = p_target
+      and (suppressed_until is null or suppressed_until > stamp)
+  ) then
+    return jsonb_build_object('ok', false, 'error', 'TARGET_SUPPRESSED');
+  end if;
+  select claimed_by into other_owner
+  from public.business_claims
+  where target_id = p_target
+  for update;
+  if other_owner is not null and other_owner <> p_owner then
+    return jsonb_build_object('ok', false, 'error', 'CLAIMED_BY_OTHER');
+  end if;
+  if other_owner = p_owner then
+    mode := 'existing';
+    update public.business_claims
+      set last_activity_at = stamp
+    where target_id = p_target
+      and claimed_by = p_owner;
+  else
+    insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at)
+    values (p_target, p_owner, stamp, stamp);
+  end if;
+  update public.business_pipeline
+    set status = 'CLAIMED',
+        updated_at = stamp
+  where user_id = p_owner
+    and target_id = p_target;
+  if not found then
+    insert into public.business_pipeline (id, user_id, target_id, status, updated_at)
+    values (gen_random_uuid(), p_owner, p_target, 'CLAIMED', stamp);
+  end if;
+  return jsonb_build_object('ok', true, 'claimMode', mode, 'status', 'CLAIMED');
+end;
+$$;
+
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'anon') then
@@ -1046,6 +1413,10 @@ revoke all on function public.contact_release_read_request(jsonb) from public, a
 revoke all on function public.contact_release_reconcile_receipt(jsonb) from public, anon, authenticated;
 revoke all on function public.contact_release_row_open(boolean, text, text) from public, anon, authenticated;
 revoke all on function public.contact_release_business_block(uuid, text) from public, anon, authenticated;
+revoke all on function public.business_lock_target(text) from public, anon, authenticated;
+revoke all on function public.business_event_write(uuid, text, text, text, jsonb) from public, anon, authenticated;
+revoke all on function public.business_suppress_apply(uuid, text, text, text, timestamptz) from public, anon, authenticated;
+revoke all on function public.business_claim_finish(uuid, text) from public, anon, authenticated;
 revoke all on function public.contact_release_decide(jsonb, boolean) from public, anon, authenticated;
 revoke all on function public.contact_release_claim_batch(jsonb) from public, anon, authenticated;
 revoke all on function public.contact_release_handoff(jsonb) from public, anon, authenticated;
@@ -1081,6 +1452,9 @@ grant execute on function public.contact_release_read_request(jsonb) to service_
 grant execute on function public.contact_release_reconcile_receipt(jsonb) to service_role;
 grant execute on function public.contact_release_row_open(boolean, text, text) to service_role;
 grant execute on function public.contact_release_business_block(uuid, text) to service_role;
+grant execute on function public.business_event_write(uuid, text, text, text, jsonb) to service_role;
+grant execute on function public.business_suppress_apply(uuid, text, text, text, timestamptz) to service_role;
+grant execute on function public.business_claim_finish(uuid, text) to service_role;
 
 alter table public.contact_recipient_stops enable row level security;
 alter table public.contact_verified_requests enable row level security;
