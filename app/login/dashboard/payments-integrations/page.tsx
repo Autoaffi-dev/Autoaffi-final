@@ -69,15 +69,16 @@ className="space-y-3"
 Payments & Integrations
 </h1>
 <p className="max-w-2xl text-sm md:text-base text-slate-600">
-Review connected payment systems, network integrations and transaction
-activity. Autoaffi automatically syncs balances daily.
+This whole page is example data, not your account. The names, dates,
+amounts and Connected labels below are a demonstration. Autoaffi does not
+sync these balances. Stripe billing stays in the Billing control.
 </p>
 </motion.header>
 
 {/* Integrations */}
 <Card className="border-slate-200 shadow-sm">
 <CardHeader>
-<CardTitle className="text-base md:text-lg">Connected Systems</CardTitle>
+<CardTitle className="text-base md:text-lg">Example systems</CardTitle>
 </CardHeader>
 <CardContent className="overflow-x-auto text-xs md:text-sm">
 <table className="min-w-full text-left">
@@ -121,7 +122,7 @@ i.status === "Connected"
 <Card className="border-slate-200 shadow-sm">
 <CardHeader>
 <CardTitle className="text-base md:text-lg">
-Latest Transactions (mock)
+Example transactions
 </CardTitle>
 </CardHeader>
 <CardContent className="overflow-x-auto text-xs md:text-sm">

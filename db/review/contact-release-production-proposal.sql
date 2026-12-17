@@ -1,0 +1,62 @@
+-- Proposal only. Do not apply this file to Supabase or any shared database.
+-- db/review/contact-release.sql is the empty-database review script. This file
+-- is the separate, unapplied shape for a real schema review.
+--
+-- Unknown before anyone applies a later migration:
+--   contact_manager_items is assumed to already exist with user_id, email,
+--   source_type, source_record_id, do_not_contact, status,
+--   do_not_contact_reason, is_archived, notes, and the activity log.
+--   This proposal does not create or alter that table and does not delete rows.
+--   It is unknown whether (user_id, source_type, source_record_id) is unique.
+--   Existing RLS policies on contact_manager_items are unknown and are left as
+--   they are. service_role, anon, and authenticated are assumed to exist.
+--   gen_random_uuid() is assumed to exist. Do not create those roles here.
+--
+-- A stop is per owner, channel, and normalized recipient, and also follows a
+-- stopped contact row when its source id later receives a server binding.
+-- A consumed send stays on contact_send_reservations. Rollback drops the
+-- suggestion and address objects and keeps contact_recipient_stops plus every
+-- reservation in sent, delivering, unclear, or stopped.
+--
+-- Rollback that keeps stops and consumed rights:
+--   drop function public.contact_release_verified_count(jsonb);
+--   drop function public.contact_release_forget_request(jsonb);
+--   drop function public.contact_release_confirmed_recipient(jsonb);
+--   drop function public.contact_release_record_request(jsonb);
+--   drop function public.contact_release_decide(jsonb, boolean);
+--   drop function public.contact_release_claim_batch(jsonb);
+--   drop function public.contact_release_handoff(jsonb);
+--   drop function public.contact_release_finish(jsonb);
+--   drop view public.contact_release_stranded;
+--   drop table public.contact_verified_requests;
+--   drop table public.contact_address_bindings;
+--   drop table public.contact_permitted_actions;
+--   keep public.contact_recipient_stops;
+--   keep public.contact_send_reservations;
+--   keep contact_manager_items.do_not_contact, status, and do_not_contact_reason.
+
+-- The function bodies belong in a reviewed migration copied from
+-- db/review/contact-release.sql after the empty-database script has been
+-- accepted. They are not repeated here so this file cannot be executed by
+-- mistake against a database that already has contact_manager_items.
+
+-- Expected new objects, grants, and indexes after that reviewed migration:
+--   contact_recipient_stops primary key (user_id, channel, recipient_identity)
+--   contact_verified_requests unique (user_id, channel, action, recipient_identity, source_token)
+--   contact_verified_requests index (user_id, source_record_id)
+--   contact_address_bindings primary key (user_id, source_type, source_record_id, channel)
+--   contact_permitted_actions primary key (user_id, channel, recipient_identity, action)
+--   contact_send_reservations primary key (user_id, channel, action, right_key)
+--   contact_send_reservations attempt_id, attempt_deadline, provider_message_id, provider_thread_id
+--   contact_send_reservations index (user_id, state)
+--   contact_release_abandoned lists delivering rows past attempt_deadline and has no recipient
+--   contact_release_reconcile_receipt may repeat only the database write for a known receipt
+--   contact_release_forget_request must not delete a recorded request
+--   contact_release_business_block resolves the owner's pipeline to target_id
+--   an active business_suppressions row blocks first_outreach only
+--   a late sent or reply must not set CLAIMED while that suppression is active
+--   revoke all on those tables and functions from public, anon, authenticated
+--   grant dml/execute to service_role only
+--   enable and force row level security with no client policies
+--   no delete grant on contact_manager_items
+--   contact_release_resolve_stranded cannot update a delivering row

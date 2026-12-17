@@ -21,12 +21,15 @@ type SafetyState = {
   tables: Record<string, Array<Record<string, unknown>>>;
   upserts: Array<{ table: string; payload: Record<string, unknown> }>;
   updates: number;
+  updatePayloads: Array<{ table: string; payload: Record<string, unknown> }>;
+  onRead?: (table: string, row: Record<string, unknown> | null) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
 };
 
 const safety: SafetyState = {
   tables: {},
   upserts: [],
   updates: 0,
+  updatePayloads: [],
 };
 
 (globalThis as typeof globalThis & { __leadSafetyTest: SafetyState }).__leadSafetyTest = safety;
@@ -54,23 +57,30 @@ registerHooks({
       format: "module",
       shortCircuit: true,
       source: `
-        function rowsFor(table, filters) {
+        function rowsFor(table, filters, max) {
           const state = globalThis.__leadSafetyTest;
           return (state.tables[table] || []).filter((row) =>
-            filters.every(([column, value]) => row[column] === value)
-          );
+            filters.every((filter) => {
+              if (filter[2] === "in") return filter[1].includes(row[filter[0]]);
+              return row[filter[0]] === filter[1];
+            })
+          ).slice(0, max);
         }
         function builder(table) {
           const filters = [];
+          let max = 100000;
           const api = {
             select() { return api; },
             eq(column, value) { filters.push([column, value]); return api; },
             neq() { return api; },
+            not() { return api; },
+            or() { return api; },
             order() { return api; },
-            limit() { return api; },
-            in() { return api; },
-            update() {
+            limit(value) { max = Number(value) || max; return api; },
+            in(column, values) { filters.push([column, values, "in"]); return api; },
+            update(payload) {
               globalThis.__leadSafetyTest.updates += 1;
+              globalThis.__leadSafetyTest.updatePayloads.push({ table, payload });
               return api;
             },
             insert(payload) {
@@ -82,11 +92,13 @@ registerHooks({
               return api;
             },
             async maybeSingle() {
-              const found = rowsFor(table, filters)[0] || null;
-              return { data: found, error: null };
+              const found = rowsFor(table, filters, max)[0] || null;
+              const hook = globalThis.__leadSafetyTest.onRead;
+              const data = hook ? await hook(table, found) : found;
+              return { data, error: null };
             },
             async single() {
-              const found = rowsFor(table, filters)[0] || null;
+              const found = rowsFor(table, filters, max)[0] || null;
               if (!found && table === "contact_manager_items") {
                 const last = globalThis.__leadSafetyTest.upserts.at(-1);
                 return { data: last ? { id: "contact-1", ...last.payload } : null, error: null };
@@ -94,7 +106,7 @@ registerHooks({
               return { data: found, error: null };
             },
             then(resolve, reject) {
-              return Promise.resolve({ data: rowsFor(table, filters), error: null }).then(resolve, reject);
+              return Promise.resolve({ data: rowsFor(table, filters, max), error: null, count: null }).then(resolve, reject);
             },
           };
           return api;
@@ -315,6 +327,17 @@ describe("collector routes make no external calls", () => {
     assert.ok(body.providers.every((item: { allowed: boolean }) => item.allowed === false));
     assert.equal(externalCalls, 0);
     assert.equal(safety.upserts.length, 0);
+
+    process.env.BLUESKY_SCHEDULED_SEARCH = "true";
+    const isolatedFlag = await GET(
+      new Request("https://autoaffi.test/api/cron/social-lead-refresh?force=true", {
+        headers: { authorization: "Bearer cron-test-secret" },
+      })
+    );
+    assert.equal(isolatedFlag.status, 503);
+    assert.equal((await isolatedFlag.json()).error, "LEAD_COLLECTION_DISABLED");
+    assert.equal(externalCalls, 0);
+    delete process.env.BLUESKY_SCHEDULED_SEARCH;
   });
 
   it("disables public previews before any fetch", async () => {
@@ -690,5 +713,276 @@ describe("customer reads and contact handoff", () => {
     assert.equal(safety.upserts[1].payload.source_type, "business-finder");
     assert.equal(safety.upserts[1].payload.name, "North Shop");
     assert.equal(safety.upserts[1].payload.email, null);
+  });
+});
+
+describe("contact manager release routes", () => {
+  const contactA = "33333333-3333-4333-8333-333333333333";
+  const contactB = "44444444-4444-4444-8444-444444444444";
+
+  function resetSafety() {
+    safety.tables = {};
+    safety.upserts = [];
+    safety.updates = 0;
+    safety.updatePayloads = [];
+    delete safety.onRead;
+  }
+
+  it("keeps a stop on reimport and does not grant a send for a new id", async () => {
+    resetSafety();
+    safety.tables.qr_leads = [
+      { id: "qr-1", user_id: USER_A, name: "Ada", email: "ada@example.com", phone: null, message: "Please contact me", source_type: "etsy_qr" },
+      { id: "qr-2", user_id: USER_A, name: "Bea", email: "bea@example.com", phone: null, message: "Another request", source_type: "etsy_qr" },
+    ];
+    safety.tables.contact_manager_items = [
+      {
+        id: contactA,
+        user_id: USER_A,
+        source_type: "qr-leads",
+        source_record_id: "qr-1",
+        status: "stop_contact",
+        do_not_contact: true,
+        do_not_contact_reason: "Asked to stop",
+        notes: "Keep this note",
+        name: "Ada",
+        email: "ada@example.com",
+      },
+    ];
+
+    const { POST } = await import("../../app/api/leads-hub/send-to-contact-manager/route.ts");
+    const same = await POST(
+      localhostRequest("https://autoaffi.test/api/leads-hub/send-to-contact-manager", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sourceId: "qr-leads", leadId: "qr-1" }),
+      })
+    );
+    const sameBody = await same.json();
+    assert.equal(same.status, 200);
+    assert.equal(sameBody.conflict, true);
+    assert.equal(sameBody.contactItem.do_not_contact, true);
+    assert.equal(sameBody.contactItem.do_not_contact_reason, "Asked to stop");
+    assert.equal(sameBody.contactItem.notes, "Keep this note");
+    assert.equal(sameBody.contactItem.suggested_opener, null);
+    assert.equal(safety.upserts.length, 0);
+
+    const fresh = await POST(
+      localhostRequest("https://autoaffi.test/api/leads-hub/send-to-contact-manager", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sourceId: "qr-leads", leadId: "qr-2" }),
+      })
+    );
+    const freshBody = await fresh.json();
+    assert.equal(fresh.status, 200);
+    assert.equal(freshBody.reason, "PURPOSE_NOT_VERIFIED");
+    assert.equal(safety.upserts.length, 1);
+    assert.equal(safety.upserts[0].payload.source_record_id, "qr-2");
+    assert.notEqual(safety.upserts[0].payload.source_record_id, "qr-1");
+  });
+
+  it("preserves a stop when status, an empty reason, or follow-up fields arrive", async () => {
+    resetSafety();
+    safety.tables.contact_manager_items = [
+      {
+        id: contactA,
+        user_id: USER_A,
+        source_type: "qr-leads",
+        status: "new",
+        do_not_contact: true,
+        do_not_contact_reason: "Asked to stop",
+      },
+    ];
+    const { POST } = await import("../../app/api/contact-manager/update-item/route.ts");
+
+    const contacted = await POST(
+      localhostRequest("https://autoaffi.test/api/contact-manager/update-item", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: contactA, status: "contacted", do_not_contact_reason: "   " }),
+      })
+    );
+    assert.equal(contacted.status, 200);
+    assert.equal(safety.updatePayloads.at(-1)?.payload.do_not_contact, true);
+    assert.equal(safety.updatePayloads.at(-1)?.payload.do_not_contact_reason, "Asked to stop");
+
+    const followUp = await POST(
+      localhostRequest("https://autoaffi.test/api/contact-manager/update-item", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: contactA, next_follow_up_at: "2030-01-01T00:00:00.000Z" }),
+      })
+    );
+    assert.equal(followUp.status, 409);
+    assert.equal((await followUp.json()).error, "STOP_HAS_PRIORITY");
+
+    const combined = await POST(
+      localhostRequest("https://autoaffi.test/api/contact-manager/update-item", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: contactA,
+          status: "stop_contact",
+          next_step: "Send another pitch",
+          next_follow_up_at: "2030-01-01T00:00:00.000Z",
+        }),
+      })
+    );
+    assert.equal(combined.status, 200);
+    const written = safety.updatePayloads.at(-1)?.payload;
+    assert.equal(written?.do_not_contact, true);
+    assert.equal(written?.status, "stop_contact");
+    assert.equal(written?.next_follow_up_at, null);
+    assert.equal(written?.next_step, null);
+    assert.equal(written?.suggested_opener, null);
+  });
+
+  it("stores a hidden stop without returning the hidden post", async () => {
+    resetSafety();
+    safety.tables.contact_manager_items = [
+      {
+        id: contactA,
+        user_id: USER_A,
+        source_type: "social-lead-engine",
+        status: "new",
+        name: "Hidden Person",
+        email: "hidden@example.com",
+        do_not_contact: false,
+      },
+    ];
+    const { POST } = await import("../../app/api/contact-manager/update-item/route.ts");
+    const response = await POST(
+      localhostRequest("https://autoaffi.test/api/contact-manager/update-item", {
+        method: "POST",
+        userId: USER_A,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: contactA, do_not_contact: true, do_not_contact_reason: "Stop" }),
+      })
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.stored, "stop");
+    assert.equal(JSON.stringify(body).includes("Hidden Person"), false);
+    assert.equal(JSON.stringify(body).includes("hidden@example.com"), false);
+    assert.equal(safety.updatePayloads.at(-1)?.payload.do_not_contact, true);
+
+    const other = await POST(
+      localhostRequest("https://autoaffi.test/api/contact-manager/update-item", {
+        method: "POST",
+        userId: USER_B,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: contactA, status: "won" }),
+      })
+    );
+    assert.equal(other.status, 404);
+  });
+
+  it("filters overview by owner and viewable source before the page limit", async () => {
+    resetSafety();
+    safety.tables.contact_manager_items = [
+      { id: contactA, user_id: USER_A, source_type: "qr-leads", status: "stop_contact", do_not_contact: true, do_not_contact_reason: "Stop", name: "Ada", is_archived: false, suggested_opener: "Pitch Ada", next_step: "Follow up" },
+      { id: contactB, user_id: USER_A, source_type: "social-lead-engine", status: "new", name: "Social Person", email: "social@example.com", is_archived: false },
+      { id: "55555555-5555-4555-8555-555555555555", user_id: USER_B, source_type: "qr-leads", status: "new", name: "Other Owner", is_archived: false },
+      { id: "66666666-6666-4666-8666-666666666666", user_id: USER_A, source_type: "qr-leads", status: "new", name: "Archived Ada", is_archived: true },
+      { id: "77777777-7777-4777-8777-777777777777", user_id: USER_A, source_type: "business-finder", status: "new", name: "North Shop", is_archived: false },
+    ];
+    const { GET } = await import("../../app/api/contact-manager/overview/route.ts");
+    const response = await GET(
+      localhostRequest("https://autoaffi.test/api/contact-manager/overview?limit=1", { userId: USER_A })
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.count, 1);
+    assert.equal(body.items[0].source_type, "qr-leads");
+    assert.equal(body.items[0].suggested_opener, null);
+    assert.equal(body.items[0].next_step, null);
+    assert.equal(body.items[0].do_not_contact, true);
+    assert.equal(JSON.stringify(body).includes("Social Person"), false);
+    assert.equal(JSON.stringify(body).includes("Other Owner"), false);
+    assert.equal(JSON.stringify(body).includes("Archived Ada"), false);
+  });
+
+  it("rebuilds the daily brief and withholds a previously stored narrative", async () => {
+    resetSafety();
+    safety.tables.contact_manager_daily_briefs = [
+      {
+        user_id: USER_A,
+        title: "Old pitch",
+        summary: "Find people on Reddit and contact Hidden Person",
+        manual_lead_task: "Comment in Facebook groups",
+        hot_lead_ids: [],
+      },
+    ];
+    safety.tables.contact_manager_items = [
+      { id: contactA, user_id: USER_A, source_type: "social-lead-engine", name: "Hidden Person", is_archived: false },
+      { id: contactB, user_id: USER_A, source_type: "qr-leads", name: "Visible Ada", email: "ada@example.com", is_archived: false },
+    ];
+    const reader = await import("../../app/api/contact-manager/daily-brief/route.ts");
+    const response = await reader.GET(localhostRequest("https://autoaffi.test/api/contact-manager/daily-brief", { userId: USER_A }));
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.brief.meta.contactActions, "blocked");
+    assert.equal(body.brief.messageSuggestions, null);
+    assert.equal(JSON.stringify(body).includes("Hidden Person"), false);
+    assert.equal(JSON.stringify(body).includes("Reddit"), false);
+    assert.equal(JSON.stringify(body).includes("Facebook"), false);
+
+    const cron = await import("../../app/api/cron/contact-manager/daily-brief/route.ts");
+    const cronResponse = await cron.GET(
+      new Request("https://autoaffi.test/api/cron/contact-manager/daily-brief", {
+        headers: { authorization: "Bearer cron-test-secret" },
+      })
+    );
+    const cronBody = await cronResponse.json();
+    assert.equal(cronResponse.status, 200);
+    assert.equal(cronBody.generated, 1);
+    const savedBrief = JSON.stringify(safety.upserts);
+    assert.equal(savedBrief.includes("Reddit"), false);
+    assert.equal(savedBrief.includes("Facebook"), false);
+    assert.equal(savedBrief.includes("Hidden Person"), false);
+    assert.equal(savedBrief.includes("Visible Ada"), false);
+    assert.equal(savedBrief.includes("ada@example.com"), false);
+  });
+
+  it("does not call Gmail for a stop, an unknown purpose, another user, or two concurrent attempts", async () => {
+    resetSafety();
+    const callsBefore = externalCalls;
+    safety.tables.contact_manager_items = [
+      { id: contactA, user_id: USER_A, source_type: "qr-leads", status: "stop_contact", do_not_contact: true, do_not_contact_reason: "Stop", email: "ada@example.com", name: "Ada", is_archived: false },
+      { id: contactB, user_id: USER_A, source_type: "business-finder", status: "new", do_not_contact: false, email: "shop@example.com", name: "North Shop", is_archived: false },
+    ];
+    const { POST } = await import("../../app/api/contact-manager/send-email/route.ts");
+    const send = (id: string, userId = USER_A) =>
+      POST(
+        localhostRequest("https://autoaffi.test/api/contact-manager/send-email", {
+          method: "POST",
+          userId,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contactId: id, message: "Hello" }),
+        })
+      );
+
+    const stopped = await send(contactA);
+    assert.equal(stopped.status, 403);
+    assert.equal((await stopped.json()).error, "STOP_HAS_PRIORITY");
+
+    const unknownPurpose = await send(contactB);
+    const unknownBody = await unknownPurpose.json();
+    assert.equal(unknownPurpose.status, 403);
+    assert.equal(unknownBody.error, "PURPOSE_NOT_VERIFIED");
+
+    const otherUser = await send(contactB, USER_B);
+    assert.equal(otherUser.status, 400);
+
+    const [first, second] = await Promise.all([send(contactB), send(contactB)]);
+    assert.equal(first.status, 403);
+    assert.equal(second.status, 403);
+    assert.equal(externalCalls, callsBefore);
+    assert.equal(safety.upserts.some((row) => row.table === "contact_manager_activity_log"), false);
   });
 });

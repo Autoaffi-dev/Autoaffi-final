@@ -1,4 +1,4 @@
-import { logEvent, EventType } from "../db/eventsRepo";
+import { activeBusinessSuppression, logEvent, type EventType } from "../db/eventsRepo";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 
 /**
@@ -14,9 +14,17 @@ export async function recordBusinessEvent(input: {
   eventType: EventType;
   channel?: string | null; // "email"|"dm"|"form"
   meta?: Record<string, any> | null;
-}) {
+}): Promise<{ saved: boolean; duplicate: boolean }> {
   const supabase = getSupabaseAdmin();
   const nowIso = new Date().toISOString();
+
+  const receiptId = String(input.meta?.providerMessageId || "").trim();
+  const attemptId = String(input.meta?.attemptId || "").trim();
+  if (input.eventType === "sent" && receiptId) {
+    const existing = await findSentReceipt(input.userId, receiptId, attemptId);
+    if (existing === "duplicate") return { saved: true, duplicate: true };
+    if (existing === "conflict") return { saved: false, duplicate: false };
+  }
 
   // 1) Always log the raw event first
   await logEvent({
@@ -33,7 +41,14 @@ export async function recordBusinessEvent(input: {
     .update({ last_activity_at: nowIso })
     .eq("target_id", input.targetId);
 
+  const saved = { saved: true, duplicate: false };
+
   // 3) Event-specific automation
+  if (input.eventType === "sent" || input.eventType === "reply") {
+    const closed = await activeBusinessSuppression(input.targetId);
+    if (closed === null || closed === true) return saved;
+  }
+
   if (input.eventType === "sent") {
     // Keep pipeline as CLAIMED if user is actively working the lead
     await supabase
@@ -45,7 +60,7 @@ export async function recordBusinessEvent(input: {
       .eq("user_id", input.userId)
       .eq("target_id", input.targetId);
 
-    return;
+    return saved;
   }
 
   if (input.eventType === "reply") {
@@ -59,7 +74,7 @@ export async function recordBusinessEvent(input: {
       .eq("user_id", input.userId)
       .eq("target_id", input.targetId);
 
-    return;
+    return saved;
   }
 
   if (input.eventType === "no") {
@@ -109,7 +124,7 @@ export async function recordBusinessEvent(input: {
       .eq("target_id", input.targetId)
       .eq("claimed_by", input.userId);
 
-    return;
+    return saved;
   }
 
   if (input.eventType === "stop") {
@@ -157,7 +172,7 @@ export async function recordBusinessEvent(input: {
       .eq("target_id", input.targetId)
       .eq("claimed_by", input.userId);
 
-    return;
+    return saved;
   }
 
   if (input.eventType === "bounce") {
@@ -205,6 +220,24 @@ export async function recordBusinessEvent(input: {
       .eq("target_id", input.targetId)
       .eq("claimed_by", input.userId);
 
-    return;
+    return saved;
   }
+
+  return saved;
+}
+
+async function findSentReceipt(userId: string, receiptId: string, attemptId: string): Promise<"new" | "duplicate" | "conflict"> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("business_events")
+    .select("meta")
+    .eq("user_id", userId)
+    .eq("event_type", "sent");
+  if (error) return "conflict";
+  const rows = (data ?? []) as Array<{ meta?: { providerMessageId?: string; attemptId?: string } }>;
+  if (rows.some((row) => String(row.meta?.providerMessageId || "") === receiptId)) return "duplicate";
+  if (attemptId && rows.some((row) => String(row.meta?.attemptId || "") === attemptId && String(row.meta?.providerMessageId || "") !== receiptId)) {
+    return "conflict";
+  }
+  return "new";
 }

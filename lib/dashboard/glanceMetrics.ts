@@ -18,3 +18,13 @@ export function countActiveRecurringPlatforms(platforms: unknown): number | null
 export function postsPublishedRead(): GlanceRead {
   return { status: "unavailable" };
 }
+
+/** Steps one and two follow verified reads. Created content is not counted. */
+export function verifiedStartSteps(socials: GlanceRead, offers: GlanceRead): GlanceRead {
+  if (socials.status === "loading" || offers.status === "loading") return { status: "loading" };
+  if (socials.status !== "ready" || offers.status !== "ready") return { status: "error" };
+  return {
+    status: "ready",
+    count: (socials.count > 0 ? 1 : 0) + (offers.count > 0 ? 1 : 0),
+  };
+}

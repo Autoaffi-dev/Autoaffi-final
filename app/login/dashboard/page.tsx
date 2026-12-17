@@ -26,7 +26,7 @@ import SpotlightHighlight from "./_components/SpotlightHighlight";
 import { useEntitlementView } from "./_components/useEntitlementView";
 import { cardForceLocked, effectiveCardPlan } from "@/lib/billing/entitlementView";
 import { countConnectedSocialAccounts } from "@/lib/dashboard/accountCounts";
-import { countActiveRecurringPlatforms, postsPublishedRead, type GlanceRead } from "@/lib/dashboard/glanceMetrics";
+import { countActiveRecurringPlatforms, postsPublishedRead, verifiedStartSteps, type GlanceRead } from "@/lib/dashboard/glanceMetrics";
 import {
   readWelcomeFinished,
   WELCOME_STALL_MS,
@@ -167,8 +167,6 @@ export default function DashboardPage() {
   const [heroIntro, setHeroIntro] = useState(false);
 
   const [beginnerUntil, setBeginnerUntil] = useState<number | null>(null);
-  const [startStepsCompleted, setStartStepsCompleted] = useState(0);
-  const [stepsReady, setStepsReady] = useState(false);
   const [welcomeNeedsTap, setWelcomeNeedsTap] = useState(false);
   const [socialCount, setSocialCount] = useState<GlanceRead>({ status: "loading" });
   const [offerCount, setOfferCount] = useState<GlanceRead>({ status: "loading" });
@@ -388,14 +386,11 @@ export default function DashboardPage() {
     };
 
     const storedMode = localStorage.getItem("autoaffi_creator_mode") as CreatorMode | null;
-    const storedSteps = localStorage.getItem("autoaffi_start_steps");
     const storedBeginner = localStorage.getItem("autoaffi_beginner_until");
     const storedTour = localStorage.getItem("autoaffi_tour_done");
     const storedTour2 = localStorage.getItem("autoaffi_tour2_done");
 
     if (storedMode) setCreatorMode(storedMode);
-    if (storedSteps) setStartStepsCompleted(parseInt(storedSteps, 10));
-    setStepsReady(true);
     if (storedBeginner) setBeginnerUntil(parseInt(storedBeginner, 10));
     if (storedTour2 === "1") setAdvancedTourDone(true);
 
@@ -469,17 +464,6 @@ export default function DashboardPage() {
       JSON.stringify({ stage: tourStage, startedAt: Date.now() } as OnboardingPersist)
     );
   }, [tourStage]);
-
-  // STEP PROGRESSION TRACKER
-  function markStepCompleted(step: number) {
-    setStartStepsCompleted((prev) => {
-      const next = step > prev ? step : prev;
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem("autoaffi_start_steps", String(next));
-      }
-      return next;
-    });
-  }
 
   // FINISH ONBOARDING – (Tour 1 done)
   function finishOnboarding() {
@@ -718,7 +702,6 @@ export default function DashboardPage() {
           }
 
           setBeginnerUntil(until);
-          setStartStepsCompleted(0);
 
           setTourCompleted(true);
           setShowRecommendations(true);
@@ -761,7 +744,7 @@ export default function DashboardPage() {
           recurring={recurringCount}
           recurringLabel="Active Recurring Platforms"
           posts={postsPublishedRead()}
-          steps={stepsReady ? { status: "ready", count: startStepsCompleted } : { status: "loading" }}
+          steps={verifiedStartSteps(socialCount, offerCount)}
         />
       )}
 
@@ -772,8 +755,11 @@ export default function DashboardPage() {
       {creatorMode && (
         <GrowthPlan
           creatorMode={creatorMode}
-          startStepsCompleted={startStepsCompleted}
-          markStepCompleted={markStepCompleted}
+          socialReady={socialCount.status === "ready"}
+          socialCount={socialCount.status === "ready" ? socialCount.count : 0}
+          offersReady={offerCount.status === "ready"}
+          offersCount={offerCount.status === "ready" ? offerCount.count : 0}
+          contentCreated={false}
           // ✅ FIX: Tour 2 ska synas även när du är i "final-steps" (det är då Growth Plan visas)
           showContinueTour={!advancedTourDone && (tourStage === "off" || tourStage === "final-steps")}
           onContinueTour={startAdvancedTour}
@@ -806,7 +792,7 @@ export default function DashboardPage() {
           id="dashboard-core-setup"
           title="Core Setup"
           subtitle="Your foundation. Connect accounts, offers & essential data."
-          highlighted={startStepsCompleted >= 1}
+          highlighted={socialCount.status === "ready" && socialCount.count > 0}
         >
           <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
             <DashboardCard
@@ -968,8 +954,8 @@ export default function DashboardPage() {
               title="Smart Suggestions"
               badge="Pro"
               href="/login/dashboard/smart-suggestions"
-              description="Find high-quality communities that match your niche."
-              points={["Engagement patterns", "High relevance", "Zero spam"]}
+              description="Verified people, groups and pages appear here when they exist. Autoaffi does not contact anyone for you."
+              points={["No invented profiles", "No invented groups", "No automatic contact"]}
             />
 
             <DashboardCard
@@ -1029,16 +1015,6 @@ export default function DashboardPage() {
   ]}
 />
 
-            <DashboardCard
-              plan={cardPlan}
-              forceLocked={lockPaidCards}
-              minPlan="pro"
-              title="Smart Suggestions List"
-              badge="Pro"
-              href="/login/dashboard/smart-suggestions"
-              description="AI-enhanced discovery engine."
-              points={["Find best communities", "Match based on niche", "Future: contact automation"]}
-            />
           </div>
         </SectionBlock>
 
@@ -1052,8 +1028,8 @@ export default function DashboardPage() {
               title="Payments & Integrations"
               badge="Billing"
               href="/login/dashboard/payments-integrations"
-              description="Manage networks, payouts & subscriptions."
-              points={["Stripe & networks", "Status overview", "Clear routing"]}
+              description="Example integrations. Stripe billing stays in Billing."
+              points={["Example data only", "Not your account", "Stripe portal is separate"]}
             />
 
             <DashboardCard
@@ -1063,8 +1039,8 @@ export default function DashboardPage() {
               title="Payouts"
               badge="Earnings"
               href="/login/dashboard/payouts"
-              description="See upcoming & paid commissions."
-              points={["Wallet", "Bank transfers", "PayPal"]}
+              description="Payout tracking is not active. Wallet, bank and PayPal payouts are not available."
+              points={["No balance is shown", "No payout history", "Tracking is not connected"]}
             />
 
             <DashboardCard

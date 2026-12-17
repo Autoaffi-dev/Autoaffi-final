@@ -1,7 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { entitlementLabel } from "@/lib/billing/entitlementView";
+import {
+  applySendResult,
+  applySendSelection,
+  interpretContactSend,
+  nextStepForDecision,
+  overlayContact,
+  readCustomerDecision,
+  recipientDraft,
+  textPreparedToCopy,
+} from "@/lib/contact-manager/contactCustomerView";
 import { useEntitlementView } from "./useEntitlementView";
 
 type ContactTemperature = "cold" | "warm" | "hot";
@@ -104,7 +114,12 @@ type ContactManagerSendEmailResponse = {
     at: string;
   };
   error?: string;
+  message?: string;
   details?: string;
+  delivery?: string;
+  recordSaved?: boolean;
+  historySaved?: boolean;
+  finishSaved?: boolean;
 };
 
 interface ContactManagerActivity {
@@ -160,6 +175,12 @@ interface ContactManagerItem {
   updated_at: string;
 
   activities: ContactManagerActivity[];
+  server_suggestion?: string | null;
+  guidance?: string | null;
+  question?: string | null;
+  contact_view?: boolean;
+  contact_suggest?: boolean;
+  contact_send?: boolean;
 }
 
 interface ContactManagerOverviewResponse {
@@ -507,8 +528,8 @@ function normalizeItems(items: unknown): ContactManagerItem[] {
         id: String(item.id),
         user_id: String(item.user_id || ""),
 
-        source_type: String(item.source_type || "manual"),
-        source_record_id: String(item.source_record_id || ""),
+        source_type: item.source_type ? String(item.source_type) : "manual",
+        source_record_id: item.source_record_id ? String(item.source_record_id) : "",
         source_label: item.source_label || "Contact Manager",
         source_url: item.source_url || null,
 
@@ -553,6 +574,12 @@ function normalizeItems(items: unknown): ContactManagerItem[] {
         activities: Array.isArray(item.activities)
           ? item.activities.map(normalizeActivity)
           : [],
+        server_suggestion: typeof item.server_suggestion === "string" ? item.server_suggestion : null,
+        guidance: typeof item.guidance === "string" ? item.guidance : typeof item.server_suggestion === "string" ? item.server_suggestion : null,
+        question: typeof item.question === "string" ? item.question : null,
+        contact_view: item.contact_view === true,
+        contact_suggest: item.contact_suggest === true,
+        contact_send: item.contact_send === true,
       };
     })
     .filter(Boolean) as ContactManagerItem[];
@@ -907,146 +934,12 @@ function buildVariantIntro(variant: number, tab: ContactTab) {
   ][index];
 }
 
-function buildMessage(
-  item: ContactManagerItem,
-  tab: ContactTab,
-  customerProfileLink = "",
-  variant = 0,
-  dailySuggestion = ""
-) {
-  const name = item.name || "there";
-  const intent = getCleanLeadIntent(item);
-  const profileLine = buildCustomerProfileLine(customerProfileLink);
-  const intro = buildVariantIntro(variant, tab);
-
-  if (dailySuggestion && variant % 3 === 1) {
-    return personalizeSuggestion(dailySuggestion, item, customerProfileLink);
-  }
-
-  if (tab === "follow_up") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `I thought Autoaffi could be relevant because it helps with ${intent} in a more structured way.\n\n` +
-      `No stress at all — if you want, I can help you understand the best starting point.` +
-      profileLine
-    );
-  }
-
-  if (tab === "no_answer") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `If Autoaffi is not relevant right now, no worries at all. But if you still want help with ${intent}, I can point you in the right direction.\n\n` +
-      `Either way, wishing you the best.` +
-      profileLine
-    );
-  }
-
-  if (tab === "replied_interested") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `Based on what you are interested in, I think the best way to look at Autoaffi is as a system for content, offers, leads and follow-up — not just another random affiliate tool.\n\n` +
-      `Tell me what your main goal is right now and I can guide you toward the best starting point.` +
-      profileLine
-    );
-  }
-
-  if (tab === "successful") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `If you have any questions or want help choosing your next step inside Autoaffi, just reply here and I’ll guide you.\n\n` +
-      `The goal is not just to sign up — it is to actually use the system consistently and get momentum.` +
-      profileLine
-    );
-  }
-
-  if (item.source_type === "gpt-store") {
-    return (
-      `Hi ${name},\n\n` +
-      `I saw that you showed interest in Autoaffi and wanted to reach out personally.\n\n` +
-      `Since you already looked into Autoaffi, I think the most useful next step is to understand what part fits your situation best: content, offers, leads, follow-up or recurring opportunities.\n\n` +
-      `I can be your guide and help you choose the best starting point.` +
-      profileLine
-    );
-  }
-
-  if (item.source_type === "business-finder") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `Autoaffi could be relevant if you want a simpler way to create content, capture leads and follow up with potential customers.\n\n` +
-      `Autoaffi is built to help turn scattered opportunities into a clearer system for content, leads and follow-up.\n\n` +
-      `Would you like me to send a quick overview of how it could work for your situation?` +
-      profileLine
-    );
-  }
-
-  if (item.source_type === "qr-leads") {
-    return (
-      `Hi ${name},\n\n` +
-      `Thanks for showing interest through Autoaffi.\n\n` +
-      `Autoaffi helps you create content, find opportunities, track leads and follow up in a more structured way.\n\n` +
-      `If you want, I can help you understand the best starting point based on what you are trying to achieve.` +
-      profileLine
-    );
-  }
-
-  if (item.source_type === "social-lead-engine") {
-    return (
-      `Hi ${name},\n\n` +
-      `${intro}\n\n` +
-      `That is exactly the kind of problem Autoaffi is built around: helping you go from scattered ideas and random links to a clearer system for content, offers, leads and follow-up.\n\n` +
-      (AUTOAFFI_GPT_STORE_URL
-        ? `You can also ask questions about Autoaffi here:\n${AUTOAFFI_GPT_STORE_URL}\n\n`
-        : "") +
-      `If it feels relevant, I can also guide you personally.` +
-      profileLine
-    );
-  }
-
-  return (
-    `Hi ${name},\n\n` +
-    `${intro}\n\n` +
-    `Autoaffi helps people create content, find opportunities, track leads and follow up from one dashboard.\n\n` +
-    (AUTOAFFI_GPT_STORE_URL
-      ? `You can ask questions about Autoaffi here:\n${AUTOAFFI_GPT_STORE_URL}\n\n`
-      : "") +
-    `If you want, I can help you understand if it fits your situation.` +
-    profileLine
-  );
+function buildMessage(item: ContactManagerItem) {
+  return recipientDraft(item);
 }
 
-function getDefaultNextStep(item: ContactManagerItem, tab: ContactTab) {
-  if (tab === "new_leads") {
-    return item.source_type === "gpt-store"
-      ? "Contact personally and offer coach-style guidance."
-      : "Send or save the first personal message.";
-  }
-
-  if (tab === "contacted") {
-    return "Wait for reply or set a follow-up reminder.";
-  }
-
-  if (tab === "follow_up") {
-    return "Send a short follow-up and update the lead after handling it.";
-  }
-
-  if (tab === "no_answer") {
-    return "Send one soft final follow-up or leave the lead inactive.";
-  }
-
-  if (tab === "successful") {
-    return "Send a helpful support message and offer guidance.";
-  }
-
-  if (tab === "stop_contact") {
-    return "Do not contact this lead again.";
-  }
-
-  return "Review the lead and choose the next best action.";
+function getDefaultNextStep(item: ContactManagerItem, _tab: ContactTab) {
+  return nextStepForDecision(item);
 }
 
 function addDays(days: number) {
@@ -1184,6 +1077,8 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
 
   const [activeTab, setActiveTab] = useState<ContactTab>("new_leads");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedItemId;
   const [messageText, setMessageText] = useState("");
   const [notesText, setNotesText] = useState("");
   const [expandedContext, setExpandedContext] = useState(false);
@@ -1253,7 +1148,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
 
         if (firstPriority) {
           setSelectedItemId(firstPriority.id);
-          setMessageText(buildMessage(firstPriority, "new_leads", "", 0, ""));
+          setMessageText(buildMessage(firstPriority));
           setNotesText(firstPriority.notes || "");
         }
       } catch (err: any) {
@@ -1389,6 +1284,8 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
   const selectedItem = useMemo(() => {
     return visibleItems.find((item) => item.id === selectedItemId) || null;
   }, [selectedItemId, visibleItems]);
+  const selectedCanSend = selectedItem ? readCustomerDecision(selectedItem).send : false;
+  const selectedGuidance = selectedItem ? readCustomerDecision(selectedItem).guidance : null;
 
   const counts = useMemo(() => {
     return {
@@ -1436,12 +1333,10 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
     };
   }, [visibleItems]);
 
-  function selectItem(item: ContactManagerItem, tab: ContactTab = activeTab) {
-    const suggestion = getDailySuggestionForTab(dailyBrief, tab, item);
-
+  function selectItem(item: ContactManagerItem, _tab: ContactTab = activeTab) {
     setSelectedItemId(item.id);
     setDraftVariant(0);
-    setMessageText(buildMessage(item, tab, customerProfileLink, 0, suggestion));
+    setMessageText(buildMessage(item));
     setNotesText(item.notes || "");
     setExpandedContext(false);
     setUpdateError(null);
@@ -1464,32 +1359,20 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
   }
 
   function handleRegenerateDraft(item: ContactManagerItem) {
-    const nextVariant = draftVariant + 1;
-    const suggestion = getDailySuggestionForTab(dailyBrief, activeTab, item);
-
-    setDraftVariant(nextVariant);
-    setMessageText(
-      buildMessage(
-        item,
-        activeTab,
-        customerProfileLink,
-        nextVariant,
-        suggestion
-      )
-    );
+    if (!readCustomerDecision(item).send) {
+      setMessageText("");
+      return;
+    }
+    setDraftVariant((value) => value + 1);
+    setMessageText("");
   }
 
-  function handleUseTodaySuggestion(item: ContactManagerItem) {
-    const suggestion = getDailySuggestionForTab(dailyBrief, activeTab, item);
-
-    if (!suggestion) return;
-
-    setMessageText(personalizeSuggestion(suggestion, item, customerProfileLink));
-  }
-
-  async function handleCopyMessage() {
+  async function handleCopyMessage(item: ContactManagerItem) {
+    const decision = readCustomerDecision(item);
+    const copied = textPreparedToCopy(messageText, notesText, decision.question, item.name);
+    if (!decision.send || !copied) return;
     try {
-      await navigator.clipboard.writeText(messageText);
+      await navigator.clipboard.writeText(copied);
       setSendError(null);
       setSendSuccess("Message copied. Open the original source and paste it manually.");
 
@@ -1500,6 +1383,31 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
       setSendSuccess(null);
       setSendError("Could not copy message.");
     }
+  }
+
+  async function rereadContact(previous: ContactManagerItem, returned: object | null) {
+    try {
+      const res = await fetch("/api/contact-manager/overview?limit=300&includeArchived=true", {
+        method: "GET",
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (res.ok && json.ok) {
+        const found = normalizeItems(json.items).find((row) => row.id === previous.id);
+        if (found) return found;
+      }
+    } catch {
+      // Keep the previous identity and close the send right.
+    }
+    return normalizeItems([
+      overlayContact(previous as unknown as Record<string, unknown>, {
+        ...(returned || {}),
+        contact_suggest: false,
+        contact_send: false,
+        guidance: null,
+        server_suggestion: null,
+      }),
+    ])[0];
   }
 
   async function updateItem(
@@ -1531,17 +1439,10 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
       const json = await res.json();
 
       if (!res.ok || !json.ok) {
-        throw new Error(json.error || "Failed to update contact.");
+        throw new Error(json.message || json.error || "Failed to update contact.");
       }
 
-      const updated = normalizeItems([
-        {
-          ...json.item,
-          activities: json.activity
-            ? [json.activity, ...(item.activities || [])]
-            : item.activities || [],
-        },
-      ])[0];
+      const updated = await rereadContact(item, json.item);
 
       setItems((current) =>
         current.map((existing) =>
@@ -1551,6 +1452,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
 
       setSelectedItemId(updated.id);
       setNotesText(updated.notes || "");
+      setMessageText(buildMessage(updated));
 
       return updated;
     } catch (err: any) {
@@ -1586,6 +1488,12 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
         return;
       }
 
+      if (!readCustomerDecision(item).send) {
+        setSendError("This contact cannot be sent.");
+        setMessageText("");
+        return;
+      }
+
       if (!item.email) {
         setSendError("This lead has no email address.");
         return;
@@ -1608,43 +1516,68 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
       });
 
       const json = (await res.json()) as ContactManagerSendEmailResponse;
-
-      if (!res.ok || !json.ok || !json.item) {
-        throw new Error(json.error || "Failed to send email.");
+      const outcome = interpretContactSend({
+        ok: json.ok,
+        delivery: json.delivery,
+        recordSaved: json.recordSaved,
+        historySaved: json.historySaved,
+        finishSaved: json.finishSaved,
+        error: json.error,
+      });
+      const updated = await rereadContact(item, json.item || null);
+      const closed = {
+        ...updated,
+        contact_send: outcome.closeSend ? false : updated.contact_send,
+        contact_suggest: outcome.closeSend ? false : updated.contact_suggest,
+        guidance: outcome.closeSend ? null : updated.guidance,
+        server_suggestion: outcome.closeSend ? null : updated.server_suggestion,
+        notes: updated.notes || item.notes || null,
+      };
+      setItems((current) => current.map((existing) => (existing.id === item.id ? closed : existing)));
+      const selection = applySendSelection({
+        sentId: item.id,
+        selectedId: selectedIdRef.current,
+        sentNotes: closed.notes || null,
+        selectedNotes: notesText,
+      });
+      const result = applySendResult({
+        sentId: item.id,
+        selectedId: selectedIdRef.current,
+        outcome,
+      });
+      if (selection.replaceEditor && result.updateSelection) {
+        setNotesText(selection.editorNotes || "");
+        setMessageText(outcome.clearDraft ? "" : messageText);
       }
-
-      const updated = normalizeItems([
-        {
-          ...json.item,
-          activities: json.activity
-            ? [json.activity, ...(item.activities || [])]
-            : item.activities || [],
-        },
-      ])[0];
-
-      setItems((current) =>
-        current.map((existing) =>
-          existing.id === updated.id ? updated : existing
-        )
-      );
-
-      setSelectedItemId(updated.id);
-      setNotesText(updated.notes || "");
-      setActiveTab("contacted");
-
-      setSendSuccess(
-        json.sent?.to
-          ? `Email sent to ${json.sent.to}.`
-          : "Email sent successfully."
-      );
-
-      window.setTimeout(() => {
-        setSendSuccess(null);
-      }, 2500);
-    } catch (err: any) {
-      setSendError(err?.message || "Failed to send email.");
+      if (result.activeTab) setActiveTab(result.activeTab);
+      if (result.statusText) {
+        if (json.ok && json.delivery === "sent" && json.recordSaved !== false && json.historySaved !== false && json.finishSaved !== false) {
+          setSendSuccess(result.statusText);
+        } else {
+          setSendError(result.statusText);
+        }
+      }
+      if (result.statusText && json.ok && json.delivery === "sent") {
+        window.setTimeout(() => {
+          setSendSuccess(null);
+        }, 2500);
+      }
+    } catch {
+      const closed = {
+        ...item,
+        contact_send: false,
+        contact_suggest: false,
+        guidance: null,
+        server_suggestion: null,
+        notes: item.notes || null,
+      };
+      setItems((current) => current.map((existing) => (existing.id === item.id ? closed : existing)));
+      if (selectedIdRef.current === item.id) {
+        setMessageText("");
+        setSendError("The outcome is unknown. Do not send again.");
+      }
     } finally {
-      setIsUpdatingId(null);
+      setIsUpdatingId((current) => (current === item.id ? null : current));
     }
   }
 
@@ -1917,7 +1850,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
             </p>
             <p className="mt-2 text-sm leading-6 text-white/60">
               {dailyBrief?.manual_lead_task ||
-                "Find 2–3 relevant leads from comments, groups or niche communities."}
+                "No manual prospecting is requested."}
             </p>
           </div>
 
@@ -1927,7 +1860,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
             </p>
             <p className="mt-2 text-sm leading-6 text-white/60">
               {dailyBrief?.warning ||
-                "Keep outreach personal. Do not send too many links or push too hard."}
+                "Suggestions and email stay off until the server stores a verified purpose."}
             </p>
           </div>
 
@@ -1937,7 +1870,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
             </p>
             <p className="mt-2 text-sm leading-6 text-white/60">
               {dailyBrief?.success_task ||
-                "When someone converts, follow up with support so they get value from Autoaffi."}
+                "A sales status does not remove a contact stop."}
             </p>
           </div>
         </div>
@@ -2147,16 +2080,16 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                   Why this lead matters
                 </p>
                 <p className="mt-2 text-sm leading-6 text-white/65">
-                  {getCleanLeadIntent(selectedItem)}
+                  {selectedGuidance || "Saved contact. No message is suggested."}
                 </p>
               </div>
 
               <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                 <p className="text-[11px] uppercase tracking-[0.16em] text-white/35">
-                  Source angle
+                  Guidance
                 </p>
                 <p className="mt-2 text-sm leading-6 text-white/65">
-                  {getSourceAngle(selectedItem)}
+                  {selectedGuidance || getDefaultNextStep(selectedItem, activeTab)}
                 </p>
               </div>
 
@@ -2175,10 +2108,10 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-[11px] uppercase tracking-[0.18em] text-yellow-300/70">
-                    Original lead context
+                    Their question
                   </p>
                   <h3 className="mt-1 text-sm font-bold text-white">
-                    Used for understanding, not copied into the message
+                    Read only. Private notes stay in the notes field.
                   </h3>
                 </div>
 
@@ -2191,15 +2124,9 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                 </button>
               </div>
 
-              {expandedContext ? (
-                <p className="mt-3 max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-3 text-xs leading-6 text-white/55">
-                  {getOriginalContext(selectedItem)}
-                </p>
-              ) : (
-                <p className="mt-3 line-clamp-2 text-xs leading-6 text-white/45">
-                  {getOriginalContext(selectedItem)}
-                </p>
-              )}
+              <p className="mt-3 rounded-xl border border-white/10 bg-black/30 p-3 text-xs leading-6 text-white/70">
+                {readCustomerDecision(selectedItem).question || "No original question was stored."}
+              </p>
             </div>
 
             <div className="mt-5 grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
@@ -2213,30 +2140,21 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                       {tabLabel(activeTab)} message
                     </h3>
                     <p className="mt-1 text-xs leading-5 text-white/40">
-                      Drafts vary by lead, source, stage and today’s daily
-                      suggestions. Nothing is sent automatically.
+                      The draft is separate from the guidance above. Nothing is sent until you choose Send.
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleRegenerateDraft(selectedItem)}
-                      className="w-fit rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2 text-xs font-semibold text-white/70 transition hover:bg-white/[0.07]"
-                    >
-                      Regenerate variant
-                    </button>
-
-                    {hasTodaySuggestion ? (
+                  {selectedCanSend ? (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => handleUseTodaySuggestion(selectedItem)}
-                        className="w-fit rounded-xl border border-yellow-400/30 bg-yellow-400/10 px-4 py-2 text-xs font-semibold text-yellow-100 transition hover:bg-yellow-400/15"
+                        onClick={() => handleRegenerateDraft(selectedItem)}
+                        className="w-fit rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2 text-xs font-semibold text-white/70 transition hover:bg-white/[0.07]"
                       >
-                        Use today’s suggestion
+                        Restore reply draft
                       </button>
-                    ) : null}
-                  </div>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-3">
@@ -2257,7 +2175,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                   </p>
                 </div>
 
-                {selectedHasManualSource ? (
+                {selectedCanSend && selectedHasManualSource ? (
                   <div className="mt-4 rounded-2xl border border-sky-400/20 bg-sky-400/10 p-4">
                     <p className="text-[11px] uppercase tracking-[0.16em] text-sky-100/70">
                       Manual reply source
@@ -2276,7 +2194,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={handleCopyMessage}
+                        onClick={() => handleCopyMessage(selectedItem)}
                         className="rounded-xl border border-yellow-400/30 bg-yellow-400/10 px-4 py-2 text-xs font-bold text-yellow-100 transition hover:bg-yellow-400/15"
                       >
                         Copy message
@@ -2317,7 +2235,8 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                 </div>
 
                 <div className="mt-4 flex flex-wrap gap-2">
-                  {(activeTab === "new_leads" ||
+                  {selectedCanSend &&
+                    (activeTab === "new_leads" ||
                     selectedItem.status === "new" ||
                     selectedItem.status === "saved") && (
                     <button
@@ -2340,7 +2259,8 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                     </button>
                   )}
 
-                  {(activeTab === "contacted" ||
+                  {selectedCanSend &&
+                    (activeTab === "contacted" ||
                     activeTab === "follow_up" ||
                     selectedItem.status === "contacted" ||
                     selectedItem.status === "follow_up") && (
@@ -2426,7 +2346,7 @@ export default function ContactManager({ plan: planProp }: ContactManagerProps) 
                   </button>
                 </div>
 
-                {selectedHasManualSource ? (
+                {selectedCanSend && selectedHasManualSource ? (
                   <p className="mt-3 text-xs leading-5 text-sky-100/60">
                     This lead has no email address, but the original source link
                     is available. Copy the message, open the source and reply

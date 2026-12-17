@@ -4,8 +4,11 @@ import React from "react";
 
 interface GrowthPlanProps {
   creatorMode: "beginner" | "consistent" | "growth" | null;
-  startStepsCompleted: number;
-  markStepCompleted: (step: number) => void;
+  socialReady: boolean;
+  socialCount: number;
+  offersReady: boolean;
+  offersCount: number;
+  contentCreated?: boolean;
 
   // ✅ Tour 2 (Advanced)
   showContinueTour?: boolean;
@@ -17,8 +20,11 @@ interface GrowthPlanProps {
 
 export default function GrowthPlan({
   creatorMode,
-  startStepsCompleted,
-  markStepCompleted,
+  socialReady,
+  socialCount,
+  offersReady,
+  offersCount,
+  contentCreated = false,
   showContinueTour = false,
   onContinueTour,
   onStepNavigate,
@@ -46,11 +52,17 @@ export default function GrowthPlan({
     },
   ];
 
-  function handleStepClick(stepId: 1 | 2 | 3) {
-    markStepCompleted(stepId);
+  function stepIsDone(stepId: 1 | 2 | 3) {
+    if (stepId === 1) return socialReady && socialCount > 0;
+    if (stepId === 2) return offersReady && offersCount > 0;
+    return contentCreated;
+  }
 
+  function handleStepClick(stepId: 1 | 2 | 3) {
     if (onStepNavigate) onStepNavigate(stepId);
   }
+
+  const completedCount = steps.filter((step) => stepIsDone(step.id)).length;
 
   return (
     <div id="start-steps-anchor">
@@ -89,7 +101,7 @@ export default function GrowthPlan({
 
         <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           {steps.map((step) => {
-            const completed = startStepsCompleted >= step.id;
+            const completed = stepIsDone(step.id);
 
             return (
               <button
@@ -141,21 +153,12 @@ export default function GrowthPlan({
           <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
             <div
               className="h-full bg-emerald-400 transition-all duration-700"
-              style={{
-                width:
-                  startStepsCompleted === 0
-                    ? "0%"
-                    : startStepsCompleted === 1
-                    ? "33%"
-                    : startStepsCompleted === 2
-                    ? "66%"
-                    : "100%",
-              }}
+              style={{ width: `${Math.round((completedCount / 3) * 100)}%` }}
             />
           </div>
 
           <p className="mt-2 text-[11px] text-slate-400">
-            {startStepsCompleted}/3 steps completed
+            {completedCount}/3 steps completed. Creating a post is separate from publishing one.
           </p>
         </div>
       </section>

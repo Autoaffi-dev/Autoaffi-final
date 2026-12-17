@@ -4,6 +4,7 @@ import {
   externalLeadCollectionDecision,
   LEAD_COLLECTION_DISABLED_STATUS,
 } from "@/lib/leads/externalCollectionPolicy";
+import { searchBlueskyPosts } from "@/lib/leads/blueskySearch";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -100,11 +101,6 @@ type BlueskyPreviewSignal = BlueskyItem & {
   blockedReason: string | null;
   ageDays: number | null;
 };
-
-const BSKY_SEARCH_BASES = [
-  "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts",
-  "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
-];
 
 const SAVE_THRESHOLD_STRICT = 84;
 const SAVE_THRESHOLD_LOOSE = 80;
@@ -1371,58 +1367,24 @@ function classifyItem(params: {
 }
 
 async function fetchBlueskySearch(params: { query: string; limit: number }) {
-  const { query, limit } = params;
-
-  const errors: string[] = [];
-
-  for (const base of BSKY_SEARCH_BASES) {
-    const url = new URL(base);
-    url.searchParams.set("q", query);
-    url.searchParams.set("limit", String(limit));
-    url.searchParams.set("sort", "latest");
-
-    try {
-      const res = await fetch(url.toString(), {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          Accept: "application/json",
-        },
-      });
-
-      const rawText = await res.text().catch(() => "");
-      let data: any = null;
-
-      try {
-        data = rawText ? JSON.parse(rawText) : null;
-      } catch {
-        data = null;
-      }
-
-      if (!res.ok || !data) {
-        errors.push(
-          `${base} failed ${res.status}: ${
-            rawText.slice(0, 300) || "empty body"
-          }`
-        );
-        continue;
-      }
-
-      const posts = Array.isArray(data.posts) ? data.posts : [];
-
-      return posts
-        .map((post: BlueskyRawPost) => mapBlueskyPost(post, query))
-        .filter(Boolean) as BlueskyItem[];
-    } catch (error) {
-      errors.push(
-        `${base} failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    }
+  const result = await searchBlueskyPosts({ query: params.query, limit: params.limit });
+  if (!result.ok) {
+    throw new Error(`BLUESKY_SEARCH_${result.kind.toUpperCase()}`);
   }
 
-  throw new Error(errors.join(" | "));
+  return result.posts
+    .map((post) =>
+      mapBlueskyPost(
+        {
+          uri: post.uri,
+          author: post.authorHandle ? { handle: post.authorHandle } : undefined,
+          record: { text: post.text, createdAt: post.createdAt || undefined },
+          indexedAt: post.createdAt || undefined,
+        },
+        params.query
+      )
+    )
+    .filter(Boolean) as BlueskyItem[];
 }
 
 function compactSignal(signal: BlueskyPreviewSignal) {
@@ -1573,7 +1535,7 @@ export async function GET(req: NextRequest) {
         reviewThreshold: REVIEW_THRESHOLD,
         includeWeak,
         includeBlocked,
-        searchBases: BSKY_SEARCH_BASES,
+        searchHost: "account-pds",
         note: "v5 keeps HOT saveCandidates strict and moves advisory/observational signals into contextualLeads or review. Auto-save only saveCandidates. Contextual leads are for manual/possible lead review.",
       },
       summary: {

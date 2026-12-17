@@ -1,5 +1,18 @@
 import { NextResponse } from "next/server";
+import {
+  administrativeContactFields,
+  contactStopIsActive,
+  FIRST_OUTREACH_PERMISSION,
+  FIRST_OUTREACH_PERMISSION_MESSAGE,
+  PURPOSE_NOT_VERIFIED,
+  PURPOSE_NOT_VERIFIED_MESSAGE,
+} from "@/lib/contact-manager/contactRelease";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
+import {
+  contactReleaseConfirmedRecipient,
+  contactReleasePreview,
+  contactReleaseRecordStop,
+} from "@/lib/contact-manager/contactReleaseGateway";
 import { socialLeadMayBecomeContact } from "@/lib/leads/externalCollectionPolicy";
 
 export const runtime = "nodejs";
@@ -373,7 +386,11 @@ async function buildBusinessContactPayload(params: {
     name: targetRow?.name || null,
     title,
     description,
-    email: null,
+    email: await contactReleaseConfirmedRecipient({
+      actorId: userId,
+      sourceType: "business-finder",
+      sourceRecordId: String(pipelineRow.id),
+    }),
     phone: targetRow?.phone || null,
 
     temperature,
@@ -510,6 +527,34 @@ async function buildContactPayload(params: {
   throw new Error("UNSUPPORTED_SOURCE");
 }
 
+async function importDecision(userId: string, row: { source_type?: string | null; source_record_id?: string | null; email?: string | null }) {
+  const sourceType = row.source_type === "qr-leads" || row.source_type === "business-finder" ? row.source_type : null;
+  if (!sourceType || !row.email || !row.source_record_id) {
+    return {
+      reason: "ADDRESS_NOT_CONFIRMED",
+      suggest: false,
+      rule: null,
+      details: "The server has not bound a recipient to this owner and record.",
+    };
+  }
+  const preview = await contactReleasePreview({
+    actorId: userId,
+    action: sourceType === "qr-leads" ? "explicit_request_one_reply" : "first_outreach",
+    sourceType,
+    sourceRecordId: row.source_record_id,
+    recipient: row.email,
+  });
+  if (!preview.available) {
+    return { reason: PURPOSE_NOT_VERIFIED, suggest: false, rule: null, details: PURPOSE_NOT_VERIFIED_MESSAGE };
+  }
+  return {
+    reason: preview.ok ? "ALLOWED" : preview.reason,
+    suggest: preview.suggest,
+    rule: preview.rule,
+    details: preview.rule === FIRST_OUTREACH_PERMISSION ? FIRST_OUTREACH_PERMISSION_MESSAGE : preview.reason,
+  };
+}
+
 export async function POST(req: Request) {
   try {
     const userId = await requireUserId(req);
@@ -543,6 +588,13 @@ export async function POST(req: Request) {
       });
     }
 
+    if (sourceId === "social-lead-engine") {
+      return jsonError(403, {
+        ok: false,
+        error: "PROHIBITED_SOCIAL_LEAD",
+      });
+    }
+
     const payload = await buildContactPayload({
       supabase,
       userId,
@@ -550,25 +602,117 @@ export async function POST(req: Request) {
       recordId,
     });
 
-    const { data: contactItem, error: upsertError } = await supabase
+    const { data: existingContact, error: existingError } = await supabase
       .from("contact_manager_items")
-      .upsert(payload, {
-        onConflict: "user_id,source_type,source_record_id",
-      })
-      .select("*")
-      .single();
+      .select(
+        "id,user_id,source_type,source_record_id,status,do_not_contact,do_not_contact_reason,notes,next_step,next_follow_up_at,suggested_opener,name,email"
+      )
+      .eq("user_id", userId)
+      .eq("source_type", payload.source_type)
+      .eq("source_record_id", payload.source_record_id)
+      .maybeSingle();
 
-    if (upsertError) {
+    if (existingError) {
       return jsonError(500, {
         ok: false,
-        error: "CONTACT_MANAGER_UPSERT_FAILED",
-        details: upsertError.message,
+        error: "CONTACT_MANAGER_LOOKUP_FAILED",
+        details: existingError.message,
       });
     }
 
+    if (existingContact) {
+      let stored = existingContact;
+      if (!existingContact.email && payload.email) {
+        const { data: filled } = await supabase
+          .from("contact_manager_items")
+          .update({ email: payload.email })
+          .eq("id", existingContact.id)
+          .eq("user_id", userId)
+          .or("email.is.null,email.eq.")
+          .select(
+            "id,user_id,source_type,source_record_id,status,do_not_contact,do_not_contact_reason,notes,next_step,next_follow_up_at,suggested_opener,name,email"
+          )
+          .maybeSingle();
+        if (filled) stored = { ...existingContact, ...filled, notes: existingContact.notes };
+        if (contactStopIsActive(existingContact)) {
+          await contactReleaseRecordStop({
+            actorId: userId,
+            recipient: payload.email,
+            sourceType: payload.source_type,
+            sourceRecordId: payload.source_record_id,
+          });
+        }
+      }
+      const decision = await importDecision(userId, stored);
+      const administrative = administrativeContactFields(stored);
+      return NextResponse.json({
+        ok: true,
+        message: "Existing contact kept.",
+        conflict: true,
+        contactAction: decision.suggest ? "suggest" : "view_only",
+        reason: decision.reason,
+        rule: decision.rule,
+        details: decision.details,
+        sourceId,
+        sourceLabel: sourceLabel(sourceId),
+        sourceRecordId: recordId,
+        contactItem: {
+          ...stored,
+          ...administrative,
+        },
+      });
+    }
+
+    const { data: contactItem, error: insertError } = await supabase
+      .from("contact_manager_items")
+      .insert(payload)
+      .select("id,user_id,source_type,source_record_id,status,do_not_contact,name,email")
+      .single();
+
+    if (insertError) {
+      const duplicate = /23505|duplicate/i.test(String(insertError.message || insertError.code || ""));
+      if (duplicate) {
+        const { data: raced } = await supabase
+          .from("contact_manager_items")
+          .select(
+            "id,user_id,source_type,source_record_id,status,do_not_contact,do_not_contact_reason,notes,email"
+          )
+          .eq("user_id", userId)
+          .eq("source_type", payload.source_type)
+          .eq("source_record_id", payload.source_record_id)
+          .maybeSingle();
+        if (raced) {
+          const decision = await importDecision(userId, raced);
+          return NextResponse.json({
+            ok: true,
+            message: "Existing contact kept.",
+            conflict: true,
+            contactAction: decision.suggest ? "suggest" : "view_only",
+            reason: decision.reason,
+            rule: decision.rule,
+            details: decision.details,
+            contactItem: {
+              ...raced,
+              ...administrativeContactFields(raced),
+            },
+          });
+        }
+      }
+      return jsonError(500, {
+        ok: false,
+        error: "CONTACT_MANAGER_UPSERT_FAILED",
+        details: insertError.message,
+      });
+    }
+
+    const decision = await importDecision(userId, contactItem || payload);
     return NextResponse.json({
       ok: true,
       message: "Lead sent to Contact Manager.",
+      contactAction: decision.suggest ? "suggest" : "view_only",
+      reason: decision.reason,
+      rule: decision.rule,
+      details: decision.details,
       sourceId,
       sourceLabel: sourceLabel(sourceId),
       sourceRecordId: recordId,

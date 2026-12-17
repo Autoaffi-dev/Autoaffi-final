@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { countActiveRecurringPlatforms, postsPublishedRead } from "./glanceMetrics.ts";
+import { countActiveRecurringPlatforms, postsPublishedRead, verifiedStartSteps } from "./glanceMetrics.ts";
 
 describe("at a glance counts", () => {
   it("counts activated recurring platforms and rejects a malformed read", () => {
@@ -21,6 +21,25 @@ describe("at a glance counts", () => {
 
   it("keeps published posts unavailable instead of showing zero", () => {
     assert.deepEqual(postsPublishedRead(), { status: "unavailable" });
+  });
+
+  it("counts only verified social and offer reads and never completes the third step", () => {
+    assert.deepEqual(
+      verifiedStartSteps({ status: "ready", count: 2 }, { status: "ready", count: 1 }),
+      { status: "ready", count: 2 }
+    );
+    assert.deepEqual(
+      verifiedStartSteps({ status: "ready", count: 0 }, { status: "ready", count: 4 }),
+      { status: "ready", count: 1 }
+    );
+    assert.deepEqual(
+      verifiedStartSteps({ status: "loading" }, { status: "ready", count: 1 }),
+      { status: "loading" }
+    );
+    assert.deepEqual(
+      verifiedStartSteps({ status: "error" }, { status: "ready", count: 1 }),
+      { status: "error" }
+    );
   });
 });
 

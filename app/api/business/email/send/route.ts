@@ -5,6 +5,19 @@ import {
   encryptInboxTokenNullable,
   revealStoredInboxTokens,
 } from "@/lib/inboxTokenCrypto";
+import {
+  FIRST_OUTREACH_PERMISSION,
+  FIRST_OUTREACH_PERMISSION_MESSAGE,
+} from "@/lib/contact-manager/contactRelease";
+import {
+  contactReleaseClaimBatch,
+  contactReleaseConfigured,
+  contactReleaseFinish,
+  contactReleaseHandoff,
+  contactReleaseReconcileReceipt,
+  contactReleasePreview,
+} from "@/lib/contact-manager/contactReleaseGateway";
+import { recordBusinessEvent } from "@/lib/business/services/eventsService";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -16,6 +29,8 @@ type SendBody = {
   text?: string | null;
   html?: string | null;
   replyTo?: string | null;
+  pipelineId?: string | null;
+  pipelineIds?: string[] | null;
 };
 
 type InboxRow = {
@@ -76,21 +91,85 @@ function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function normalizeRecipients(input: unknown): string[] {
-  if (Array.isArray(input)) {
-    return input
-      .map((item) => normalizeEmail(item))
-      .filter((item) => !!item && isValidEmail(item));
+async function rememberAcceptedReceipt(input: {
+  userId: string;
+  pipelineId: string;
+  recipient: string;
+  inboxEmail: string | null;
+  attemptId: string | null;
+  providerMessageId: string;
+  providerThreadId: string | null;
+}): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("business_pipeline")
+    .select("target_id")
+    .eq("id", input.pipelineId)
+    .eq("user_id", input.userId)
+    .maybeSingle();
+  const targetId = !error && data && typeof (data as { target_id?: unknown }).target_id === "string"
+    ? (data as { target_id: string }).target_id
+    : "";
+  if (!targetId) return false;
+  const meta = {
+    providerMessageId: input.providerMessageId,
+    providerThreadId: input.providerThreadId,
+    attemptId: input.attemptId,
+    pipelineId: input.pipelineId,
+    recipient: input.recipient,
+    inboxEmail: input.inboxEmail,
+    source: "business_finder",
+  };
+  const writeReceipt = () => recordBusinessEvent({
+    userId: input.userId,
+    targetId,
+    eventType: "sent",
+    channel: "email",
+    meta,
+  });
+  try {
+    const first = await writeReceipt();
+    if (first.saved) return true;
+  } catch {
+    // The message was already accepted. Only the history write may be repeated.
   }
-
-  if (typeof input === "string") {
-    return input
-      .split(",")
-      .map((item) => normalizeEmail(item))
-      .filter((item) => !!item && isValidEmail(item));
+  try {
+    const second = await writeReceipt();
+    return second.saved;
+  } catch {
+    return false;
   }
+}
 
+function groupOutcome(deliveries: Array<{ state: string }>): string {
+  const blocked = deliveries.find((item) => item.state !== "sent");
+  if (!blocked || blocked.state === "sent") return "DELIVERY_UNRESOLVED";
+  if (blocked.state === "unclear") return "DELIVERY_UNCLEAR";
+  return blocked.state;
+}
+
+function pipelineIdsForRecipients(body: SendBody, count: number): string[] | null {
+  const listed = Array.isArray(body.pipelineIds) ? body.pipelineIds.map((item) => String(item || "").trim()) : [];
+  if (listed.length > 0) {
+    if (listed.length !== count || listed.some((item) => item.length === 0)) return null;
+    return listed;
+  }
+  const single = String(body.pipelineId || "").trim();
+  if (count === 1 && single) return [single];
+  return null;
+}
+
+function originalRecipientEntries(input: unknown): string[] {
+  if (Array.isArray(input)) return input.map((item) => String(item ?? ""));
+  if (typeof input === "string") return input.split(",");
   return [];
+}
+
+function recipientsAreComplete(entries: string[]): string[] | null {
+  if (entries.length === 0) return null;
+  const normalized = entries.map((item) => normalizeEmail(item));
+  if (normalized.some((item) => !isValidEmail(item))) return null;
+  return normalized;
 }
 
 function encodeHeader(value: string) {
@@ -315,7 +394,11 @@ async function sendViaGmail(input: {
     throw new Error(`GMAIL_SEND_FAILED: ${details}`);
   }
 
-  return json ?? {};
+  if (!json || typeof json.id !== "string" || json.id.trim().length === 0) {
+    throw new Error("GMAIL_RECEIPT_UNREADABLE");
+  }
+
+  return json;
 }
 
 export async function POST(req: Request) {
@@ -323,19 +406,21 @@ export async function POST(req: Request) {
     const userId = await requireUserId(req);
     const body = (await req.json().catch(() => ({}))) as SendBody;
 
-    const to = normalizeRecipients(body?.to);
+    const originalRecipients = originalRecipientEntries(body?.to);
+    const to = recipientsAreComplete(originalRecipients);
     const subject = String(body?.subject ?? "").trim();
     const text = String(body?.text ?? "").trim();
     const html = String(body?.html ?? "").trim();
     const replyTo = String(body?.replyTo ?? "").trim();
 
-    if (!to.length) {
+    if (!to) {
       return NextResponse.json(
         {
           ok: false,
-          error: "TO_REQUIRED",
+          error: "ADDRESS_NOT_CONFIRMED",
+          message: "Every address in the original list has to be valid before any recipient is reserved.",
         },
-        { status: 400 }
+        { status: 403 }
       );
     }
 
@@ -367,6 +452,67 @@ export async function POST(req: Request) {
         },
         { status: 400 }
       );
+    }
+
+    if (!contactReleaseConfigured()) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "RESERVATION_UNAVAILABLE",
+          message: "A first email cannot be sent until the contact release database is present.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const pipelineIds = pipelineIdsForRecipients(body, to.length);
+    if (!pipelineIds) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "ADDRESS_NOT_CONFIRMED",
+          message: "Each recipient needs its own pipeline id. A target id is not a pipeline id.",
+        },
+        { status: 403 }
+      );
+    }
+    const recipients = to.map((recipient, index) => ({
+      recipient,
+      sourceRecordId: pipelineIds[index],
+    }));
+    if (recipients.some((item) => !item.sourceRecordId)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "ADDRESS_NOT_CONFIRMED",
+          message: "Each recipient needs a server-confirmed address for one pipeline.",
+        },
+        { status: 403 }
+      );
+    }
+
+    for (const item of recipients) {
+      const preview = await contactReleasePreview({
+        actorId: userId,
+        action: "first_outreach",
+        sourceType: "business-finder",
+        sourceRecordId: item.sourceRecordId,
+        recipient: item.recipient,
+      });
+      if (!preview.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: preview.reason || "PURPOSE_NOT_VERIFIED",
+            rule: preview.rule,
+            message:
+              preview.rule === FIRST_OUTREACH_PERMISSION
+                ? FIRST_OUTREACH_PERMISSION_MESSAGE
+                : preview.reason,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const inbox = await getActiveInboxForUser(userId);
@@ -401,83 +547,153 @@ export async function POST(req: Request) {
       accessToken = refreshed.accessToken;
     }
 
-    const rawMime = buildRawMime({
-      fromEmail: inbox.email,
-      fromName: inbox.display_name,
-      to,
-      subject,
-      text,
-      html,
-      replyTo: replyTo || undefined,
-    });
-
-    let sendResult: GmailSendResponse | null = null;
-
-    try {
-      sendResult = await sendViaGmail({
-        accessToken,
-        rawMime,
-      });
-    } catch (err: any) {
-      const message = String(err?.message ?? "");
-
-      // one retry after refresh if token was stale/revoked-ish
-      if (
-        tokenRow.refresh_token &&
-        (message.includes("401") ||
-          message.includes("invalid_grant") ||
-          message.includes("Invalid Credentials") ||
-          message.includes("GMAIL_SEND_FAILED"))
-      ) {
-        const refreshed = await refreshGoogleAccessToken(tokenRow);
-        accessToken = refreshed.accessToken;
-
-        sendResult = await sendViaGmail({
-          accessToken,
-          rawMime,
-        });
-      } else {
-        throw err;
-      }
+    const claim = await contactReleaseClaimBatch({ actorId: userId, recipients });
+    if (!claim.available) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "RESERVATION_UNAVAILABLE",
+          message: "A first email cannot be sent until the contact release database is present.",
+        },
+        { status: 403 }
+      );
+    }
+    if (!claim.claimed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: claim.reason || "DELIVERY_UNRESOLVED",
+          rule: claim.rule,
+          message:
+            claim.rule === FIRST_OUTREACH_PERMISSION
+              ? FIRST_OUTREACH_PERMISSION_MESSAGE
+              : claim.reason,
+        },
+        { status: 403 }
+      );
     }
 
+    const deliveries: Array<{ to: string; state: string; finishSaved: boolean; historySaved: boolean; providerMessageId: string | null; providerThreadId: string | null }> = [];
+    for (const item of recipients) {
+      const handoff = await contactReleaseHandoff({
+        actorId: userId,
+        action: "first_outreach",
+        rightKey: item.recipient,
+        sourceRecordId: item.sourceRecordId,
+        recipient: item.recipient,
+      });
+      if (!handoff.proceed) {
+        deliveries.push({ to: item.recipient, state: handoff.reason || "blocked", finishSaved: false, historySaved: false, providerMessageId: null, providerThreadId: null });
+        continue;
+      }
+      const rawMime = buildRawMime({
+        fromEmail: inbox.email,
+        fromName: inbox.display_name,
+        to: [item.recipient],
+        subject,
+        text,
+        html,
+        replyTo: replyTo || undefined,
+      });
+      let receipt: GmailSendResponse | null = null;
+      try {
+        receipt = await sendViaGmail({ accessToken, rawMime });
+      } catch {
+        receipt = null;
+      }
+      let finished = { finished: false };
+      if (handoff.attemptId) {
+        finished = await contactReleaseFinish({
+          actorId: userId,
+          action: "first_outreach",
+          rightKey: item.recipient,
+          state: receipt?.id ? "sent" : "unclear",
+          attemptId: handoff.attemptId,
+          providerMessageId: receipt?.id ?? null,
+          providerThreadId: receipt?.threadId ?? null,
+        });
+        if (receipt?.id && !finished.finished) {
+          finished = await contactReleaseReconcileReceipt({
+            actorId: userId,
+            action: "first_outreach",
+            rightKey: item.recipient,
+            attemptId: handoff.attemptId,
+            providerMessageId: receipt.id,
+            providerThreadId: receipt.threadId ?? null,
+          });
+        }
+      }
+      const historySaved = receipt?.id
+        ? await rememberAcceptedReceipt({
+            userId,
+            pipelineId: item.sourceRecordId,
+            recipient: item.recipient,
+            inboxEmail: inbox.email,
+            attemptId: handoff.attemptId,
+            providerMessageId: receipt.id,
+            providerThreadId: receipt.threadId ?? null,
+          })
+        : false;
+      deliveries.push({
+        to: item.recipient,
+        state: receipt?.id ? "sent" : "unclear",
+        finishSaved: Boolean(receipt?.id && finished.finished),
+        historySaved,
+        providerMessageId: receipt?.id ?? null,
+        providerThreadId: receipt?.threadId ?? null,
+      });
+    }
+
+    const sentDeliveries = deliveries.filter((item) => item.state === "sent");
     const nowIso = new Date().toISOString();
-    const supabase = getSupabaseAdmin();
+    if (sentDeliveries.length > 0) {
+      const supabase = getSupabaseAdmin();
+      await supabase
+        .from("user_connected_inboxes")
+        .update({ last_send_at: nowIso, last_error: null })
+        .eq("id", inbox.id);
+      await supabase
+        .from("user_connected_inbox_tokens")
+        .update({ last_used_at: nowIso, last_error: null })
+        .eq("id", tokenRow.id);
+    }
 
-    await supabase
-      .from("user_connected_inboxes")
-      .update({
-        last_send_at: nowIso,
-        last_error: null,
-      })
-      .eq("id", inbox.id);
-
-    await supabase
-      .from("user_connected_inbox_tokens")
-      .update({
-        last_used_at: nowIso,
-        last_error: null,
-      })
-      .eq("id", tokenRow.id);
-
+    const allSent = sentDeliveries.length === recipients.length && deliveries.every((item) => item.finishSaved);
+    const acceptedButUnsaved = deliveries.some((item) => item.providerMessageId && !item.finishSaved);
+    const historyMissing = sentDeliveries.some((item) => !item.historySaved);
     return NextResponse.json(
       {
-        ok: true,
+        ok: allSent,
+        finishSaved: deliveries.every((item) => item.finishSaved),
+        historySaved: sentDeliveries.length > 0 && !historyMissing,
+        error: allSent ? undefined : groupOutcome(deliveries),
         mode: "live",
         provider: "gmail",
         inbox: {
           id: inbox.id,
           email: inbox.email,
         },
-        sent: {
-          to,
-          subject,
-          providerMessageId: sendResult?.id ?? null,
-          providerThreadId: sendResult?.threadId ?? null,
-          at: nowIso,
-        },
+        deliveries,
+        sent: sentDeliveries[0]
+          ? {
+              to: sentDeliveries[0].to,
+              subject,
+              providerMessageId: sentDeliveries[0].providerMessageId,
+              providerThreadId: sentDeliveries[0].providerThreadId,
+              at: nowIso,
+            }
+          : null,
+        message: allSent
+          ? historyMissing
+            ? "Gmail accepted the message. The history was not saved."
+            : "Each accepted recipient was sent separately."
+          : acceptedButUnsaved
+            ? "Gmail accepted the message. The status needs to be checked."
+            : deliveries.some((item) => item.state === "unclear")
+              ? "The outcome is unknown. Do not send again."
+              : "Some recipients stayed blocked. Do not send the group again.",
       },
-      { status: 200 }
+      { status: allSent || acceptedButUnsaved ? 200 : 403 }
     );
   } catch (err: any) {
     const msg = err?.message ?? "Unknown error";

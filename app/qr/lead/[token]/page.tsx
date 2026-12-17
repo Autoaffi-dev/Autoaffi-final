@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { ONE_REPLY_INTENT } from "@/lib/contact-manager/contactRelease";
 
 type LeadResponse =
-  | { ok: true; continue_url: string; destination_mode: string }
+  | { ok: true; continue_url: string; destination_mode: string; confirmation?: string }
   | { error: string; details?: string };
 
 export default function LeadCapturePage({
@@ -29,6 +30,7 @@ export default function LeadCapturePage({
 
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
+  const [confirmation, setConfirmation] = useState<"one_reply" | "details_only" | "duplicate">("details_only");
   const [err, setErr] = useState<string | null>(null);
 
   async function submitLead(e: React.FormEvent) {
@@ -57,6 +59,7 @@ export default function LeadCapturePage({
           email: email?.trim() || null,
           phone: phone?.trim() || null,
           message: message?.trim() || null,
+          reply_intent: ONE_REPLY_INTENT,
         }),
       });
 
@@ -69,6 +72,13 @@ export default function LeadCapturePage({
       }
 
       setDone(true);
+      setConfirmation(
+        data.confirmation === "one_reply"
+          ? "one_reply"
+          : data.confirmation === "duplicate"
+            ? "duplicate"
+            : "details_only"
+      );
 
       // If offer-mode is both: we auto-forward after short delay (nice UX)
       if (canContinue) {
@@ -93,7 +103,7 @@ export default function LeadCapturePage({
               Få mer info först
             </h1>
             <p className="mt-2 text-sm text-white/70">
-              Lämna dina uppgifter så återkommer vi snabbt.
+              Ägaren av den här länken kan svara en gång om servern registrerar förfrågan. Formuläret lovar inte att ett mejl skickas.
             </p>
           </div>
 
@@ -177,7 +187,11 @@ export default function LeadCapturePage({
           ) : (
             <div className="mt-6 text-center">
               <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-4 text-emerald-100">
-                ✅ Tack! Vi har tagit emot dina uppgifter.
+                {confirmation === "one_reply"
+                  ? "Tack. Ett svar kan bli möjligt om servern registrerade förfrågan. Inget mejl är bekräftat."
+                  : confirmation === "duplicate"
+                    ? "Uppgifterna fanns redan. Inget nytt mejl utlovas."
+                    : "Uppgifterna är sparade. Inget mejl utlovas."}
               </div>
 
               {canContinue ? (

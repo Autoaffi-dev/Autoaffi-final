@@ -1458,12 +1458,13 @@ setSelectedTemplate("staff_income");
 
     const detailsData = await detailsRes.json().catch(() => null);
     const targetId = detailsData?.targetId as string | undefined;
+    const pipelineId = detailsData?.pipeline?.id as string | undefined;
 
-    if (!detailsRes.ok || !detailsData?.ok || !targetId) {
+    if (!detailsRes.ok || !detailsData?.ok || !targetId || !pipelineId) {
       throw new Error(
         detailsData?.details ||
           detailsData?.error ||
-          "Could not resolve target for tracked outreach."
+          "Could not resolve the pipeline for tracked outreach."
       );
     }
 
@@ -1474,57 +1475,22 @@ setSelectedTemplate("staff_income");
         to: recipientEmail,
         subject: emailSubject.trim(),
         text: emailBody.trim(),
+        pipelineId,
       }),
     });
 
     const sendData = await sendRes.json().catch(() => null);
 
-    if (!sendRes.ok || !sendData?.ok) {
-      throw new Error(
-        sendData?.details ||
-          sendData?.error ||
-          "Failed to send email through the connected inbox."
-      );
+    if (!sendData || sendData.error === "sent") {
+      throw new Error("The outcome is unknown. Do not send again.");
     }
 
-    const eventRes = await fetch("/api/business/events/log", {
-      method: "POST",
-      headers: buildHeaders(),
-      body: JSON.stringify({
-        targetId,
-        eventType: "sent",
-        channel: "email",
-        meta: {
-          to: recipientEmail,
-          subject: emailSubject.trim(),
-          body: emailBody.trim(),
-          companyName: selectedResult.target.name,
-          source: "business_finder",
-          templateMode: useOwnEmail ? "custom" : selectedTemplate,
-
-          senderName,
-          senderRole,
-          senderInstagram,
-          senderTikTok,
-          senderYouTube,
-          senderFacebook,
-
-          provider: sendData?.provider ?? "gmail",
-          connectedInboxEmail: sendData?.inbox?.email ?? null,
-          providerMessageId: sendData?.sent?.providerMessageId ?? null,
-          providerThreadId: sendData?.sent?.providerThreadId ?? null,
-          sentAt: sendData?.sent?.at ?? null,
-        },
-      }),
-    });
-
-    const eventData = await eventRes.json().catch(() => null);
-
-    if (!eventRes.ok || !eventData?.ok) {
+    if (!sendRes.ok || !sendData.ok) {
       throw new Error(
-        eventData?.details ||
-          eventData?.error ||
-          "Email was sent, but Autoaffi failed to log the outreach event."
+        sendData.message ||
+          sendData.details ||
+          sendData.error ||
+          "Some recipients stayed blocked. Do not send the group again."
       );
     }
 

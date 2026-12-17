@@ -1,6 +1,29 @@
 import { Buffer } from "buffer";
 import { NextResponse } from "next/server";
 import {
+  contactStopIsActive,
+  emailsMatch,
+  evaluateContactAction,
+  FIRST_OUTREACH_PERMISSION,
+  FIRST_OUTREACH_PERMISSION_MESSAGE,
+  PURPOSE_NOT_VERIFIED,
+  PURPOSE_NOT_VERIFIED_MESSAGE,
+  readStoredContactPurpose,
+  STOP_HAS_PRIORITY,
+} from "@/lib/contact-manager/contactRelease";
+import { deliverOneReservedReply, durableContactSendLedger } from "@/lib/contact-manager/contactSendReservation";
+import { questionFromVerifiedLead, replyMayBeSent } from "@/lib/contact-manager/contactCustomerView";
+import { keepOpenContact } from "@/lib/contact-manager/contactWriteGuard";
+import {
+  contactReleaseClaim,
+  contactReleaseConfigured,
+  contactReleaseFinish,
+  contactReleaseHandoff,
+  contactReleasePreview,
+  contactReleaseReconcileReceipt,
+  type ReleaseSubject,
+} from "@/lib/contact-manager/contactReleaseGateway";
+import {
   encryptInboxToken,
   encryptInboxTokenNullable,
   revealStoredInboxTokens,
@@ -34,6 +57,7 @@ type ContactManagerItemRow = {
   is_archived: boolean | null;
   do_not_contact: boolean | null;
   do_not_contact_reason: string | null;
+  source_record_id?: string | null;
 };
 
 type InboxRow = {
@@ -209,7 +233,8 @@ async function getContactManagerItem(userId: string, contactId: string) {
       next_step,
       is_archived,
       do_not_contact,
-      do_not_contact_reason
+      do_not_contact_reason,
+      source_record_id
     `
     )
     .eq("id", contactId)
@@ -225,6 +250,19 @@ async function getContactManagerItem(userId: string, contactId: string) {
   }
 
   return data as ContactManagerItemRow;
+}
+
+async function countServerSends(userId: string, contactId: string) {
+  const supabase = getSupabaseAdmin();
+  const { count, error } = await supabase
+    .from("contact_manager_activity_log")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId)
+    .eq("contact_manager_item_id", contactId)
+    .eq("activity_type", "email_sent");
+
+  if (error || typeof count !== "number") return -1;
+  return count;
 }
 
 async function getActiveInboxForUser(userId: string): Promise<InboxRow> {
@@ -385,7 +423,11 @@ async function sendViaGmail(input: {
     throw new Error(`GMAIL_SEND_FAILED: ${details}`);
   }
 
-  return json ?? {};
+  if (!json || typeof json.id !== "string" || json.id.trim().length === 0) {
+    throw new Error("GMAIL_RECEIPT_UNREADABLE");
+  }
+
+  return json;
 }
 
 export async function POST(req: Request) {
@@ -428,28 +470,72 @@ export async function POST(req: Request) {
     }
 
     const contact = await getContactManagerItem(userId, contactId);
+    const releaseSubject: ReleaseSubject | null =
+      contactReleaseConfigured() &&
+      (contact.source_type === "qr-leads" || contact.source_type === "business-finder")
+        ? {
+            actorId: userId,
+            action: contact.source_type === "qr-leads" ? "explicit_request_one_reply" : "first_outreach",
+            sourceType: contact.source_type,
+            sourceRecordId: String(contact.source_record_id || ""),
+            recipient: normalizeEmail(contact.email),
+          }
+        : null;
+
+    if (releaseSubject && contactStopIsActive(contact)) {
+      return NextResponse.json(
+        { ok: false, error: STOP_HAS_PRIORITY, message: "This contact is stopped." },
+        { status: 403 }
+      );
+    }
+
+    if (!releaseSubject) {
+      const priorSends = await countServerSends(userId, contact.id);
+      const firstDecision = evaluateContactAction({
+        sourceType: contact.source_type,
+        ownerId: contact.user_id,
+        actorId: userId,
+        stop: contact,
+        purpose: readStoredContactPurpose(contact),
+        priorServerSends: priorSends,
+        archived: contact.is_archived === true,
+      });
+
+      if (!firstDecision.send) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: firstDecision.reason,
+            message:
+              firstDecision.reason === FIRST_OUTREACH_PERMISSION
+                ? FIRST_OUTREACH_PERMISSION_MESSAGE
+                : firstDecision.message,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    if (releaseSubject) {
+      const preview = await contactReleasePreview(releaseSubject);
+      if (!preview.available || !preview.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: preview.available ? preview.reason : PURPOSE_NOT_VERIFIED,
+            rule: preview.rule,
+            message: preview.available ? preview.reason : PURPOSE_NOT_VERIFIED_MESSAGE,
+          },
+          { status: 403 }
+        );
+      }
+    }
 
     if (contact.is_archived) {
       return NextResponse.json(
         {
           ok: false,
           error: "CONTACT_ARCHIVED",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (
-      contact.do_not_contact ||
-      String(contact.status || "").toLowerCase() === "stop_contact"
-    ) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "CONTACT_MARKED_DO_NOT_CONTACT",
-          details:
-            contact.do_not_contact_reason ||
-            "This lead is marked as stop-contact.",
         },
         { status: 400 }
       );
@@ -499,7 +585,19 @@ export async function POST(req: Request) {
       accessToken = refreshed.accessToken;
     }
 
-    const subject = buildSubject(contact, body.subject);
+    const current = await getContactManagerItem(userId, contactId);
+    if (!emailsMatch(contact.email, current.email)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "RECIPIENT_CHANGED",
+          message: "The recipient changed before delivery, so nothing was sent.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const subject = buildSubject(current, body.subject);
 
     const rawMime = buildRawMime({
       fromEmail: inbox.email,
@@ -512,53 +610,191 @@ export async function POST(req: Request) {
 
     let sendResult: GmailSendResponse | null = null;
 
-    try {
-      sendResult = await sendViaGmail({
-        accessToken,
-        rawMime,
-      });
-    } catch (err: any) {
-      const errorMessage = String(err?.message ?? "");
-
-      if (
-        tokenRow.refresh_token &&
-        (errorMessage.includes("401") ||
-          errorMessage.includes("invalid_grant") ||
-          errorMessage.includes("Invalid Credentials") ||
-          errorMessage.includes("GMAIL_SEND_FAILED"))
-      ) {
-        const refreshed = await refreshGoogleAccessToken(tokenRow);
-        accessToken = refreshed.accessToken;
-
-        sendResult = await sendViaGmail({
-          accessToken,
-          rawMime,
-        });
-      } else {
-        throw err;
+    if (releaseSubject) {
+      const verifiedQuestion = await verifiedQrQuestion(getSupabaseAdmin(), userId, current);
+      if (!replyMayBeSent(message, { name: current.name, question: verifiedQuestion })) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "MESSAGE_NOT_A_REPLY",
+            message: "Write the reply before sending. The saved question and private notes were not sent.",
+          },
+          { status: 403 }
+        );
       }
+      const claim = await contactReleaseClaim({ ...releaseSubject, recipient: toEmail });
+      if (!claim.available) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: PURPOSE_NOT_VERIFIED,
+            message: PURPOSE_NOT_VERIFIED_MESSAGE,
+          },
+          { status: 403 }
+        );
+      }
+      if (!claim.claimed || !claim.action || !claim.rightKey) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: claim.reason || "PURPOSE_NOT_VERIFIED",
+            rule: claim.rule,
+            message: claim.rule === FIRST_OUTREACH_PERMISSION ? FIRST_OUTREACH_PERMISSION_MESSAGE : claim.reason,
+          },
+          { status: 403 }
+        );
+      }
+      const handoff = await contactReleaseHandoff({
+        actorId: userId,
+        action: claim.action,
+        rightKey: claim.rightKey,
+        sourceRecordId: releaseSubject.sourceRecordId,
+        recipient: toEmail,
+      });
+      if (!handoff.proceed || !handoff.attemptId) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: handoff.reason,
+            message: "Sending and contact prompts are off.",
+          },
+          { status: 403 }
+        );
+      }
+      let receiptOk = false;
+      try {
+        sendResult = await sendViaGmail({ accessToken, rawMime });
+        receiptOk = Boolean(sendResult?.id);
+      } catch {
+        receiptOk = false;
+        sendResult = null;
+      }
+      const finishState = receiptOk ? "sent" : "unclear";
+      let finished = await contactReleaseFinish({
+        actorId: userId,
+        action: claim.action,
+        rightKey: claim.rightKey,
+        state: finishState,
+        attemptId: handoff.attemptId,
+        providerMessageId: sendResult?.id ?? null,
+        providerThreadId: sendResult?.threadId ?? null,
+      });
+      if (receiptOk && !finished.finished && sendResult?.id) {
+        finished = await contactReleaseReconcileReceipt({
+          actorId: userId,
+          action: claim.action,
+          rightKey: claim.rightKey,
+          attemptId: handoff.attemptId,
+          providerMessageId: sendResult.id,
+          providerThreadId: sendResult.threadId ?? null,
+        });
+      }
+      if (!receiptOk) {
+        return NextResponse.json(
+          {
+            ok: false,
+            delivery: "unclear",
+            error: "DELIVERY_UNCLEAR",
+            message: "The outcome is unknown. Do not send again.",
+          },
+          { status: 403 }
+        );
+      }
+      if (!finished.finished) {
+        return NextResponse.json({
+          ok: true,
+          delivery: "sent",
+          finishSaved: false,
+          message: "Gmail accepted the message. The status needs to be checked.",
+          sent: {
+            to: toEmail,
+            subject,
+            providerMessageId: sendResult?.id ?? null,
+            providerThreadId: sendResult?.threadId ?? null,
+            at: new Date().toISOString(),
+          },
+        });
+      }
+    } else {
+      const decision = evaluateContactAction({
+        sourceType: current.source_type,
+        ownerId: current.user_id,
+        actorId: userId,
+        stop: current,
+        purpose: readStoredContactPurpose(current),
+        priorServerSends: await countServerSends(userId, current.id),
+        archived: current.is_archived === true,
+      });
+      const delivery = await deliverOneReservedReply({
+        ledger: durableContactSendLedger(),
+        decision,
+        purpose: readStoredContactPurpose(current),
+        ownerId: String(current.user_id || ""),
+        sourceType: String(current.source_type || ""),
+        sourceRecordId: String(current.source_record_id || ""),
+        recipientEmail: toEmail,
+        reread: async () => {
+          const latest = await getContactManagerItem(userId, contactId);
+          return {
+            email: latest.email,
+            stop: latest,
+            ownerId: String(latest.user_id || ""),
+            sourceType: String(latest.source_type || ""),
+            sourceRecordId: String(latest.source_record_id || ""),
+          };
+        },
+        deliver: async () =>
+          sendViaGmail({
+            accessToken,
+            rawMime,
+          }),
+      });
+
+      if (!delivery.delivered) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: delivery.reason,
+            message: delivery.message,
+          },
+          { status: 403 }
+        );
+      }
+      sendResult = delivery.result;
     }
 
     const nowIso = new Date().toISOString();
     const supabase = getSupabaseAdmin();
     const previousStatus = contact.status || null;
 
-    const { data: updatedItem, error: updateError } = await supabase
+    const updateQuery = supabase
       .from("contact_manager_items")
       .update({
         status: "contacted",
-        suggested_opener: message,
-        next_step: "Email sent. Wait for reply or set a follow-up reminder.",
         last_touch_at: nowIso,
         updated_at: nowIso,
       })
       .eq("id", contact.id)
       .eq("user_id", userId)
-      .select("*")
+      .eq("email", contact.email);
+    const { data: updatedItem, error: updateError } = await keepOpenContact(updateQuery)
+      .select("id,status,do_not_contact,do_not_contact_reason,name,email,notes,source_type,source_record_id")
       .maybeSingle();
 
-    if (updateError) {
-      throw new Error(`CONTACT_UPDATE_AFTER_SEND_FAILED: ${updateError.message}`);
+    if (updateError || !updatedItem) {
+      return NextResponse.json({
+        ok: true,
+        delivery: "sent",
+        recordSaved: false,
+        message: "Gmail accepted the message. The contact record was not updated.",
+        sent: {
+          to: toEmail,
+          subject,
+          providerMessageId: sendResult?.id ?? null,
+          providerThreadId: sendResult?.threadId ?? null,
+          at: nowIso,
+        },
+      });
     }
 
     const { data: activity, error: activityError } = await supabase
@@ -588,7 +824,21 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     if (activityError) {
-      throw new Error(`EMAIL_ACTIVITY_LOG_FAILED: ${activityError.message}`);
+      return NextResponse.json({
+        ok: true,
+        delivery: "sent",
+        recordSaved: true,
+        historySaved: false,
+        message: "Gmail accepted the message. The history was not saved.",
+        item: updatedItem,
+        sent: {
+          to: toEmail,
+          subject,
+          providerMessageId: sendResult?.id ?? null,
+          providerThreadId: sendResult?.threadId ?? null,
+          at: nowIso,
+        },
+      });
     }
 
     await supabase
@@ -610,6 +860,10 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         ok: true,
+        delivery: "sent",
+        recordSaved: true,
+        historySaved: true,
+        finishSaved: true,
         mode: "live",
         provider: "gmail",
         item: updatedItem,
@@ -647,4 +901,27 @@ export async function POST(req: Request) {
       { status }
     );
   }
+}
+
+async function verifiedQrQuestion(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  userId: string,
+  contact: { source_type?: string | null; source_record_id?: string | null; email?: string | null; user_id?: string | null }
+): Promise<string | null> {
+  if (contact.source_type !== "qr-leads" || !contact.source_record_id) return null;
+  const { data } = await supabase
+    .from("qr_leads")
+    .select("id,user_id,email,message")
+    .eq("id", contact.source_record_id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  return questionFromVerifiedLead(
+    {
+      user_id: contact.user_id || userId,
+      source_type: contact.source_type,
+      source_record_id: contact.source_record_id,
+      email: contact.email,
+    },
+    data
+  );
 }

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireUserId } from "@/lib/auth/server";
+import { ONE_REPLY_INTENT } from "@/lib/contact-manager/contactRelease";
+import { contactReleaseReadRequest, contactReleaseRecordRequest } from "@/lib/contact-manager/contactReleaseGateway";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -279,6 +281,7 @@ export async function POST(req: Request) {
   const next = cleanStr(body?.next, 1000);
   const sourceContext = cleanStr(body?.source_context, 80);
   const entryFlow = cleanStr(body?.entry_flow, 80);
+  const replyIntent = cleanStr(body?.reply_intent, 80);
 
   if (!token) {
     return NextResponse.json({ ok: false, error: "MISSING_TOKEN" }, { status: 400 });
@@ -320,12 +323,49 @@ export async function POST(req: Request) {
     next_url: next,
   };
 
-  const { error: leadErr } = await supabase.from("qr_leads").insert(leadPayload);
+  const inserted = await supabase.from("qr_leads").insert(leadPayload).select("id").maybeSingle();
+  const leadErr = inserted.error;
 
   if (!leadErr) {
+    const insertedId = inserted.data?.id;
+    const sourceRecordId = insertedId == null ? "" : String(insertedId);
+    let confirmation: "one_reply" | "details_only" = "details_only";
+    if (insertedId != null && email && owner.kind === "qr_asset" && replyIntent === ONE_REPLY_INTENT) {
+      const stored = await supabase
+        .from("qr_leads")
+        .select("id,user_id,email,source_token")
+        .eq("id", insertedId)
+        .eq("user_id", owner.user_id)
+        .maybeSingle();
+      const boundEmail = String(stored.data?.email || "").trim().toLowerCase();
+      const boundToken = String(stored.data?.source_token || "");
+      if (stored.data && boundEmail === email && boundToken === token && stored.data.user_id === owner.user_id) {
+        const requestInput = {
+          actorId: owner.user_id,
+          recipient: boundEmail,
+          sourceToken: boundToken,
+          sourceRecordId,
+          replyIntent: ONE_REPLY_INTENT,
+          ownerKind: "qr_asset",
+        };
+        try {
+          const recorded = await contactReleaseRecordRequest(requestInput);
+          if (recorded.recorded) confirmation = "one_reply";
+          else if (recorded.reason === "RESERVATION_UNAVAILABLE") {
+            const reconciled = await contactReleaseReadRequest(requestInput);
+            if (reconciled.recorded) confirmation = "one_reply";
+          }
+        } catch {
+          const reconciled = await contactReleaseReadRequest(requestInput);
+          if (reconciled.recorded) confirmation = "one_reply";
+        }
+      }
+    }
     return NextResponse.json({
       ok: true,
       merged: false,
+      confirmation,
+      reply_right: confirmation === "one_reply",
       owner_type: owner.kind,
       destination_mode: owner.destination_mode,
       continue_url: owner.continue_url,
@@ -365,6 +405,8 @@ export async function POST(req: Request) {
         ok: true,
         merged: false,
         duplicate: true,
+        confirmation: "duplicate",
+        reply_right: false,
         owner_type: owner.kind,
         destination_mode: owner.destination_mode,
         continue_url: owner.continue_url,
@@ -404,6 +446,8 @@ export async function POST(req: Request) {
         ok: true,
         merged: false,
         duplicate: true,
+        confirmation: "duplicate",
+        reply_right: false,
         owner_type: owner.kind,
         destination_mode: owner.destination_mode,
         continue_url: owner.continue_url,
@@ -429,6 +473,8 @@ export async function POST(req: Request) {
         ok: true,
         merged: false,
         duplicate: true,
+        confirmation: "duplicate",
+        reply_right: false,
         lead_id: target.id,
         owner_type: owner.kind,
         destination_mode: owner.destination_mode,
@@ -454,6 +500,8 @@ export async function POST(req: Request) {
         ok: true,
         merged: false,
         duplicate: true,
+        confirmation: "duplicate",
+        reply_right: false,
         lead_id: target.id,
         owner_type: owner.kind,
         destination_mode: owner.destination_mode,
@@ -467,6 +515,9 @@ export async function POST(req: Request) {
     {
       ok: true,
       merged: true,
+      duplicate: true,
+      confirmation: "duplicate",
+      reply_right: false,
       lead_id: target.id,
       owner_type: owner.kind,
       destination_mode: owner.destination_mode,

@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import LeadCaptureClient from "./LeadCaptureClient";
+import { ONE_REPLY_INTENT } from "@/lib/contact-manager/contactRelease";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -195,11 +196,10 @@ export default async function LeadPage(props: RawPageProps) {
           <div>
             <h1 className="text-2xl font-semibold">Before you go — quick question</h1>
             <p className="mt-2 text-white/70">
-              Leave your details and I’ll get back to you within{" "}
-              <span className="text-white">24 hours</span>.
+              The owner of this link may send one reply if the server records this request. This form does not promise that an email will be sent.
             </p>
             <p className="mt-3 text-white/60 text-sm">
-              No spam. One clear message. Done.
+              Autoaffi does not send that reply.
             </p>
 
             {missingDestination ? (
@@ -216,6 +216,7 @@ export default async function LeadPage(props: RawPageProps) {
 
         <div className="mt-6">
           <LeadCaptureClient
+            replyIntent={ONE_REPLY_INTENT}
             token={asset.token}
             mode="lead"
             next={destinationUrl || undefined}

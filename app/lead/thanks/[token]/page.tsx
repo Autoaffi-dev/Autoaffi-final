@@ -20,59 +20,40 @@ async function readTokenFromParams(params: any): Promise<string | null> {
   return (params?.token || null) as string | null;
 }
 
-function buildThanksCopy(productType?: string) {
-  const pt = (productType || "").toLowerCase();
-
-  if (pt.includes("hoodie")) {
+function buildThanksCopy(saved?: string) {
+  if (saved === "one_reply") {
     return {
       kicker: "Autoaffi",
-      headline: "Thank you — I’ll reach out personally within 24 hours 🙌",
-      body: [
-        "I got your message. Respect — you’re the kind of person who moves when something feels real.",
-        "Within 24 hours I’ll send you a clear next step + how this flow works (without any fluff).",
-      ],
-      micro: "If you want to speed it up: reply with one line — what you want most (leads / extra income / growth).",
+      headline: "Your details were received",
+      body: ["A reply is possible only when the server has recorded the request. This page does not confirm a reply right."],
+      micro: "The saved query does not prove that an email will be sent.",
     };
   }
-
-  if (pt.includes("sticker") || pt.includes("decal") || pt.includes("klister")) {
+  if (saved === "duplicate") {
     return {
       kicker: "Autoaffi",
-      headline: "Haha — you actually found me 😀",
-      body: [
-        "Quick question: where did you find this QR? Which place or country are you in? 😉",
-        "Stickers tend to trigger real curiosity — especially in public, high-traffic spots. That’s why this can become a strong lead magnet when used smart.",
-        "I’ll contact you within 24 hours and show you exactly how the flow works and how to use it in a clean way.",
-      ],
-      micro: "No spam. One clear message + next step.",
+      headline: "These details were already saved",
+      body: ["No new email was promised."],
+      micro: "A repeated form does not create another reply.",
     };
   }
-
-  if (pt.includes("phone") || pt.includes("case") || pt.includes("mobil")) {
-    return {
-      kicker: "Autoaffi",
-      headline: "Thank you — I’ll contact you within 24 hours ✅",
-      body: [
-        "I’ve got your details and I’ll reach out personally with more info on how my setup works.",
-        "The goal is simple: interest → contact → a clean path forward, without it feeling salesy.",
-      ],
-      micro: "Want it faster? Reply with your biggest challenge (time / ideas / money / growth).",
-    };
-  }
-
   return {
     kicker: "Autoaffi",
-    headline: "Thank you — I’ll contact you within 24 hours ✅",
-    body: [
-      "I’ve received your request and I’ll reach out personally with the next step.",
-      "The goal is to keep this simple, clear, and actually useful.",
-    ],
-    micro: "No spam. Just value.",
+    headline: "Your details were saved",
+    body: ["No email was promised from this save."],
+    micro: "A phone number or a saved form is not a request for a reply.",
   };
+}
+
+async function readSaved(searchParams: any): Promise<string> {
+  if (!searchParams) return "details_only";
+  const resolved = typeof searchParams?.then === "function" ? await searchParams : searchParams;
+  return String(resolved?.saved || "details_only");
 }
 
 export default async function LeadThanksPage(props: any) {
   const token = await readTokenFromParams(props?.params);
+  const saved = await readSaved(props?.searchParams);
 
   if (!token) {
     return (
@@ -104,7 +85,7 @@ export default async function LeadThanksPage(props: any) {
     );
   }
 
-  const copy = buildThanksCopy(asset?.product_type);
+  const copy = buildThanksCopy(saved);
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white flex items-center justify-center p-6">

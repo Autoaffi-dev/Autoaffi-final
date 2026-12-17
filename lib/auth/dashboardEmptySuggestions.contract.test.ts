@@ -43,4 +43,35 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.doesNotMatch(page, /type="checkbox"/);
     assert.match(page, /href="\/login\/dashboard\/lead-detection"/);
   });
+
+  it("marks the payments demonstration and removes the daily sync claim", () => {
+    const page = read("app/login/dashboard/payments-integrations/page.tsx");
+    assert.match(page, /example data, not your account/i);
+    assert.match(page, /does not\s+sync these balances/i);
+    assert.doesNotMatch(page, /syncs balances daily/i);
+    assert.match(page, /Example systems/);
+    assert.match(page, /Example transactions/);
+  });
+
+  it("matches the payout card to inactive tracking and removes the false save", () => {
+    const dashboard = read("app/login/dashboard/page.tsx");
+    const settings = read("app/login/dashboard/settings/page.tsx");
+    assert.match(dashboard, /Payout tracking is not active/);
+    assert.doesNotMatch(dashboard, /See upcoming &amp; paid commissions/);
+    assert.match(settings, /disappear when you reload/);
+    assert.doesNotMatch(settings, /Preferences saved/);
+  });
+
+  it("uses verified start steps, keeps one suggestion card, and does not complete steps on click", () => {
+    const dashboard = read("app/login/dashboard/page.tsx");
+    const plan = read("app/login/dashboard/_components/GrowthPlan.tsx");
+    assert.equal(dashboard.match(/href="\/login\/dashboard\/smart-suggestions"/g)?.length, 1);
+    assert.doesNotMatch(dashboard, /Smart Suggestions List/);
+    assert.match(dashboard, /Autoaffi does not contact anyone for you/);
+    assert.match(dashboard, /verifiedStartSteps\(socialCount, offerCount\)/);
+    assert.doesNotMatch(dashboard, /autoaffi_start_steps/);
+    assert.match(plan, /return contentCreated/);
+    assert.doesNotMatch(plan, /markStepCompleted/);
+    assert.match(plan, /Creating a post is separate from publishing one/);
+  });
 });

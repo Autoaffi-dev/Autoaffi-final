@@ -84,6 +84,21 @@ export async function getRecentEventsForUser(input: {
   return (data ?? []) as EventRow[];
 }
 
+export function suppressionRowIsActive(row: { suppressed_until?: string | null }): boolean {
+  if (!row?.suppressed_until) return true;
+  return new Date(row.suppressed_until).getTime() > Date.now();
+}
+
+export async function activeBusinessSuppression(targetId: string): Promise<boolean | null> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("business_suppressions")
+    .select("suppressed_until")
+    .eq("target_id", targetId);
+  if (error) return null;
+  return (data ?? []).some((row) => suppressionRowIsActive(row as { suppressed_until?: string | null }));
+}
+
 export async function getReplyStateForUser(input: {
   userId: string;
   targetId: string;
@@ -96,6 +111,17 @@ export async function getReplyStateForUser(input: {
   lastEventAt: string | null;
 }> {
   const latest = await getLatestEventForUser(input);
+  const suppressed = await activeBusinessSuppression(input.targetId);
+  if (suppressed === null || suppressed === true) {
+    return {
+      replyState: "stopped",
+      hasReply: false,
+      shouldStopOutreach: true,
+      shouldFollowUp: false,
+      lastEventType: latest?.event_type ?? null,
+      lastEventAt: latest?.created_at ?? null,
+    };
+  }
 
   if (!latest) {
     return {

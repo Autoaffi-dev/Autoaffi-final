@@ -12,10 +12,12 @@ export default function LeadCaptureClient({
   token,
   mode,
   next,
+  replyIntent = null,
 }: {
   token: string;
   mode: Mode;
   next?: string;
+  replyIntent?: string | null;
 }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -83,6 +85,7 @@ export default function LeadCaptureClient({
       // extra context so backend can support both QR tokens and profile-setup tokens
       source_context: "profile_connect_or_qr",
       entry_flow: "lead_capture",
+      reply_intent: replyIntent,
       token_type_hint: "token",
       current_path:
         typeof window !== "undefined" ? window.location.pathname : null,
@@ -102,7 +105,11 @@ export default function LeadCaptureClient({
 
       setTimeout(() => {
         if (effectiveMode === "lead") {
-          window.location.href = `/lead/thanks/${encodeURIComponent(token)}`;
+          const confirmation = String(result.data?.confirmation || "");
+          const saved = confirmation === "one_reply" || confirmation === "duplicate" || confirmation === "details_only"
+            ? confirmation
+            : "details_only";
+          window.location.href = `/lead/thanks/${encodeURIComponent(token)}?saved=${encodeURIComponent(saved)}`;
           return;
         }
 

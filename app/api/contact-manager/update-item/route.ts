@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { contactStopIsActive, shapeContactManagerUpdate } from "@/lib/contact-manager/contactRelease";
+import { keepOpenContact } from "@/lib/contact-manager/contactWriteGuard";
+import { contactReleaseRecordStop } from "@/lib/contact-manager/contactReleaseGateway";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -48,6 +51,7 @@ type UpdateBody = {
   next_step?: string | null;
   suggested_opener?: string | null;
   next_follow_up_at?: string | null;
+  do_not_contact?: boolean;
   do_not_contact_reason?: string | null;
 };
 
@@ -142,8 +146,6 @@ function getAutomaticFieldsForStatus(status: ContactStatus) {
     updates.is_archived = false;
     updates.is_won = false;
     updates.is_lost = false;
-    updates.do_not_contact = false;
-    updates.do_not_contact_reason = null;
   }
 
   if (status === "replied") {
@@ -183,8 +185,6 @@ function getAutomaticFieldsForStatus(status: ContactStatus) {
     updates.is_won = true;
     updates.is_lost = false;
     updates.is_archived = false;
-    updates.do_not_contact = false;
-    updates.do_not_contact_reason = null;
   }
 
   if (status === "lost") {
@@ -259,7 +259,7 @@ function getActivityForStatus(status: ContactStatus): {
       activity_type: "stop_contact_marked",
       title: "Stop contact marked",
       description:
-        "The lead should not be contacted again unless the customer manually changes the status.",
+        "The lead is stopped. A later status change does not remove the stop.",
     };
   }
 
@@ -480,6 +480,10 @@ export async function POST(req: Request) {
       updatePayload.do_not_contact_reason = doNotContactReason;
     }
 
+    if (body.do_not_contact === true) {
+      updatePayload.do_not_contact = true;
+    }
+
     if (Object.keys(updatePayload).length === 0) {
       return jsonError(400, {
         ok: false,
@@ -489,7 +493,7 @@ export async function POST(req: Request) {
 
     const { data: existingItem, error: existingError } = await supabase
       .from("contact_manager_items")
-      .select("id,user_id,status,temperature,do_not_contact")
+      .select("id,user_id,status,temperature,do_not_contact,do_not_contact_reason,source_type,source_record_id,email")
       .eq("id", id)
       .eq("user_id", userId)
       .maybeSingle();
@@ -509,13 +513,48 @@ export async function POST(req: Request) {
       });
     }
 
-    const { data: updatedItem, error: updateError } = await supabase
+    const shaped = shapeContactManagerUpdate({
+      sourceType: existingItem.source_type,
+      existing: existingItem,
+      requestedStatus: status,
+      requestedReason:
+        body.do_not_contact_reason === undefined ? undefined : body.do_not_contact_reason,
+      requestedStop: body.do_not_contact === true,
+      hasFollowUpFields:
+        body.next_step !== undefined ||
+        body.suggested_opener !== undefined ||
+        body.next_follow_up_at !== undefined,
+      fields: updatePayload,
+    });
+
+    if (shaped.action === "reject") {
+      return jsonError(shaped.status, {
+        ok: false,
+        error: shaped.error,
+        message:
+          shaped.error === "STOP_HAS_PRIORITY"
+            ? "This contact is stopped. A later sales status does not remove the stop."
+            : "This contact is not available.",
+      });
+    }
+
+    let updateQuery = supabase
       .from("contact_manager_items")
-      .update(updatePayload)
+      .update(shaped.fields)
       .eq("id", id)
-      .eq("user_id", userId)
-      .select("*")
-      .single();
+      .eq("user_id", userId);
+
+    if (contactStopIsActive(existingItem)) {
+      updateQuery = updateQuery.eq("id", id);
+    } else {
+      updateQuery = keepOpenContact(updateQuery);
+    }
+
+    const { data: updatedItem, error: updateError } = await updateQuery
+      .select(
+        "id,user_id,source_type,source_record_id,name,email,phone,notes,status,do_not_contact,do_not_contact_reason,next_step,suggested_opener,next_follow_up_at,is_archived"
+      )
+      .maybeSingle();
 
     if (updateError) {
       return jsonError(500, {
@@ -525,15 +564,47 @@ export async function POST(req: Request) {
       });
     }
 
+    if (!updatedItem) {
+      return jsonError(409, {
+        ok: false,
+        error: "STOP_HAS_PRIORITY",
+        message: "This contact is stopped. The update was not saved.",
+      });
+    }
+
+    if (shaped.fields.do_not_contact === true && existingItem.email) {
+      try {
+        await contactReleaseRecordStop({
+          actorId: userId,
+          recipient: String(existingItem.email),
+          sourceType: String(existingItem.source_type || ""),
+          sourceRecordId: String(existingItem.source_record_id || existingItem.id || ""),
+        });
+      } catch {
+        // The row stop is already stored. A release-table miss does not erase it.
+      }
+    }
+
+    if (shaped.hidden) {
+      return NextResponse.json({
+        ok: true,
+        stored: "stop",
+      });
+    }
+
     const activityPayload = buildActivityPayload({
       userId,
       itemId: id,
       previousStatus: existingItem.status,
-      newStatus: status || undefined,
-      notes,
-      suggestedOpener,
-      nextFollowUpAt,
-      updatePayload,
+      newStatus: typeof shaped.fields.status === "string" ? (shaped.fields.status as ContactStatus) : typeof status === "string" ? (status as ContactStatus) : undefined,
+      notes: "notes" in shaped.fields ? (shaped.fields.notes as string | null) : notes,
+      suggestedOpener:
+        "suggested_opener" in shaped.fields ? (shaped.fields.suggested_opener as string | null) : null,
+      nextFollowUpAt:
+        "next_follow_up_at" in shaped.fields
+          ? (shaped.fields.next_follow_up_at as string | null)
+          : null,
+      updatePayload: shaped.fields,
     });
 
     const { data: activityLog, error: activityError } = await supabase

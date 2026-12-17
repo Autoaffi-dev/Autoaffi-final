@@ -1,4 +1,12 @@
 import { NextResponse } from "next/server";
+import {
+  administrativeContactFields,
+  buildContactSuggestion,
+  contactSourceMayBeViewed,
+  VIEWABLE_CONTACT_SOURCES,
+} from "@/lib/contact-manager/contactRelease";
+import { questionFromVerifiedLead } from "@/lib/contact-manager/contactCustomerView";
+import { contactReleaseConfigured, contactReleasePreview } from "@/lib/contact-manager/contactReleaseGateway";
 import { getSupabaseAdmin, requireUserId } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -81,6 +89,12 @@ type ContactManagerItem = {
   updated_at: string;
 
   activities: ContactManagerActivity[];
+  server_suggestion: string | null;
+  guidance: string | null;
+  question: string | null;
+  contact_view: boolean;
+  contact_suggest: boolean;
+  contact_send: boolean;
 };
 
 function jsonError(status: number, payload: any) {
@@ -159,12 +173,7 @@ function displayTitle(row: any) {
 }
 
 function displayDescription(row: any) {
-  return (
-    asString(row.description) ||
-    asString(row.next_step) ||
-    asString(row.suggested_opener) ||
-    "No extra context yet."
-  );
+  return asString(row.description) || "No extra context yet.";
 }
 
 function normalizeActivity(row: any): ContactManagerActivity {
@@ -191,12 +200,63 @@ function normalizeActivity(row: any): ContactManagerActivity {
   };
 }
 
+async function suggestionForItem(
+  userId: string,
+  item: ContactManagerItem
+): Promise<{ guidance: string | null; suggest: boolean; send: boolean } | null> {
+  if (item.is_archived) return null;
+  if (!contactReleaseConfigured()) return { guidance: null, suggest: false, send: false };
+  if (item.source_type !== "qr-leads" && item.source_type !== "business-finder") return null;
+  if (!item.email || !item.source_record_id) return { guidance: null, suggest: false, send: false };
+  const preview = await contactReleasePreview({
+    actorId: userId,
+    action: item.source_type === "qr-leads" ? "explicit_request_one_reply" : "first_outreach",
+    sourceType: item.source_type,
+    sourceRecordId: item.source_record_id,
+    recipient: item.email,
+  });
+  const suggestion = preview.suggest
+    ? buildContactSuggestion({
+        sourceType: item.source_type,
+        ownerId: item.user_id,
+        actorId: userId,
+        stop: item,
+        purpose: {
+          recordedBy: "server",
+          source: item.source_type,
+          kind: item.source_type === "qr-leads" ? "explicit_request_one_reply" : "first_outreach",
+          ownerId: item.user_id,
+          recipientId: item.source_record_id,
+        },
+        priorServerSends: 0,
+      })
+    : null;
+  return {
+    guidance: suggestion?.allowed ? suggestion.text : null,
+    suggest: preview.suggest === true,
+    send: preview.send === true && preview.ok === true,
+  };
+}
+
+async function attachVerifiedQuestions(supabase: ReturnType<typeof getSupabaseAdmin>, userId: string, items: ContactManagerItem[]) {
+  const ids = items
+    .filter((item) => item.source_type === "qr-leads" && item.source_record_id)
+    .map((item) => item.source_record_id);
+  if (ids.length === 0) return;
+  const { data } = await supabase.from("qr_leads").select("id,user_id,email,message").eq("user_id", userId).in("id", ids);
+  for (const item of items) {
+    const lead = (data || []).find((row: { id?: unknown }) => String(row.id) === item.source_record_id) || null;
+    item.question = questionFromVerifiedLead(item, lead);
+  }
+}
+
 function normalizeContact(
   row: any,
   activities: ContactManagerActivity[]
 ): ContactManagerItem {
   const sourceType = asString(row.source_type, "manual");
   const sourceLabel = sourceDisplayName(sourceType, row.source_label);
+  const administrative = administrativeContactFields(row);
 
   return {
     id: String(row.id),
@@ -216,18 +276,18 @@ function normalizeContact(
     temperature: normalizeTemperature(row.temperature),
     status: normalizeStatus(row.status),
 
-    next_step: row.next_step || null,
-    suggested_opener: row.suggested_opener || null,
+    next_step: administrative.next_step,
+    suggested_opener: administrative.suggested_opener,
     notes: row.notes || null,
 
     last_touch_at: row.last_touch_at || null,
-    next_follow_up_at: row.next_follow_up_at || null,
+    next_follow_up_at: administrative.next_follow_up_at,
 
     is_archived: Boolean(row.is_archived),
     is_won: Boolean(row.is_won),
     is_lost: Boolean(row.is_lost),
-    do_not_contact: Boolean(row.do_not_contact),
-    do_not_contact_reason: row.do_not_contact_reason || null,
+    do_not_contact: administrative.do_not_contact,
+    do_not_contact_reason: administrative.do_not_contact_reason,
 
     meta: row.meta || {},
 
@@ -235,6 +295,12 @@ function normalizeContact(
     updated_at: row.updated_at,
 
     activities,
+    server_suggestion: null as string | null,
+    guidance: null as string | null,
+    question: null,
+    contact_view: contactSourceMayBeViewed(sourceType),
+    contact_suggest: false,
+    contact_send: false,
   };
 }
 
@@ -380,6 +446,7 @@ export async function GET(req: Request) {
         ].join(",")
       )
       .eq("user_id", userId)
+      .in("source_type", [...VIEWABLE_CONTACT_SOURCES])
       .order("updated_at", { ascending: false })
       .limit(limit);
 
@@ -456,9 +523,18 @@ export async function GET(req: Request) {
       }
     }
 
-    const items = rawRows.map((row: any) =>
-      normalizeContact(row, activitiesByItem.get(String(row.id)) || [])
+    const items = await Promise.all(
+      rawRows.map(async (row: any) => {
+        const item = normalizeContact(row, activitiesByItem.get(String(row.id)) || []);
+        const decision = item.is_archived ? null : await suggestionForItem(userId, item);
+        item.server_suggestion = decision?.guidance ?? null;
+        item.guidance = decision?.guidance ?? null;
+        item.contact_suggest = decision?.suggest === true;
+        item.contact_send = decision?.send === true;
+        return item;
+      })
     );
+    await attachVerifiedQuestions(supabase, userId, items);
 
     const activeItems = items.filter((item) => !item.is_archived);
     const pipeline = groupPipeline(items);
