@@ -65,6 +65,22 @@ export async function POST(req: Request) {
       );
     }
 
+    if (type === "cooldown") {
+      const untilMs = Date.parse(suppressedUntil || "");
+      if (!Number.isFinite(untilMs)) {
+        return NextResponse.json(
+          { ok: false, error: "suppressedUntil is invalid" },
+          { status: 400 }
+        );
+      }
+      if (untilMs <= Date.now()) {
+        return NextResponse.json(
+          { ok: false, error: "suppressedUntil must be in the future" },
+          { status: 400 }
+        );
+      }
+    }
+
     const supabase = getAdminClient();
     const nowIso = new Date().toISOString();
 
@@ -100,7 +116,13 @@ export async function POST(req: Request) {
       p_reason: reason,
       p_until: type === "cooldown" ? suppressedUntil : null,
     });
-    const appliedRow = applied as { ok?: boolean; status?: string } | null;
+    const appliedRow = applied as { ok?: boolean; status?: string; error?: string } | null;
+    if (appliedRow?.error === "PERMANENT_STOP_KEPT") {
+      return NextResponse.json(
+        { ok: false, error: "PERMANENT_STOP_KEPT", pipelineStatus: "SUPPRESSED" },
+        { status: 409 }
+      );
+    }
     if (applyError || appliedRow?.ok !== true) {
       return NextResponse.json(
         {

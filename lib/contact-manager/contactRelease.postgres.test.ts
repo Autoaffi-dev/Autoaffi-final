@@ -35,6 +35,7 @@ type RouteState = {
   updates: Array<{ table: string; payload: Record<string, unknown> }>;
   receiptIds?: string[];
   failNextEvent?: boolean;
+  throwNextPipelineRead?: boolean;
 };
 
 const state: RouteState = {
@@ -80,7 +81,13 @@ registerHooks({
           const filters = [];
           let pending = null;
           const api = {
-            select() { return api; },
+            select() {
+              if (table === "business_pipeline" && globalThis.__contactReleaseRoute.throwNextPipelineRead) {
+                globalThis.__contactReleaseRoute.throwNextPipelineRead = false;
+                throw new Error("PIPELINE_LOOKUP_FAILED");
+              }
+              return api;
+            },
             eq(column, value) { filters.push([column, value]); return api; },
             neq() { return api; },
             not() { return api; },
@@ -181,6 +188,39 @@ registerHooks({
   },
 });
 
+async function whileTargetLocked<T>(
+  target: string,
+  mutate: (session: ReturnType<typeof openSession>) => Promise<void>,
+  start: () => Promise<T>,
+): Promise<T> {
+  const holder = openSession();
+  try {
+    await holder.query("begin");
+    await holder.query(`select public.business_lock_target('${target}')`);
+    let done = false;
+    const pending = start().then((value) => {
+      done = true;
+      return value;
+    });
+    let waiting = false;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (psql("select count(*) from pg_locks where granted = false") !== "0") {
+        waiting = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(waiting, true, target);
+    assert.equal(done, false, target);
+    await mutate(holder);
+    await holder.query("commit");
+    return await pending;
+  } finally {
+    holder.close();
+  }
+}
+
 function openSession() {
   const child = spawn("/usr/bin/psql", ["--no-psqlrc", "-q", "-A", "-v", "ON_ERROR_STOP=1"], {
     env: pgEnv(),
@@ -262,6 +302,7 @@ function resetRoute() {
   state.updates = [];
   state.receiptIds = undefined;
   state.failNextEvent = false;
+  state.throwNextPipelineRead = false;
   state.leadError = null;
   state.gmailStatus = 200;
   state.gmailBody = undefined;
@@ -1068,6 +1109,40 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal(gmailCalls, 2);
   });
 
+  it("keeps the Gmail receipt when the history lookup throws after acceptance", async () => {
+    resetRoute();
+    seedInbox();
+    allowBusiness();
+    seedContact({
+      id: CONTACT,
+      user_id: USER_A,
+      source_type: "business-finder",
+      source_record_id: PIPELINE,
+      email: "shop@example.com",
+      status: "new",
+      do_not_contact: false,
+      is_archived: false,
+    });
+    state.throwNextPipelineRead = true;
+    const business = await import("../../app/api/business/email/send/route");
+    const sent = await business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
+      to: "shop@example.com", subject: "Hello", text: "Hello", pipelineId: PIPELINE,
+    }));
+    const sentBody = await sent.json();
+    assert.equal(sent.status, 200, JSON.stringify(sentBody));
+    assert.equal(sentBody.sent.providerMessageId, "gmail-double");
+    assert.equal(sentBody.historySaved, false);
+    assert.equal(sentBody.deliveries[0].state, "sent");
+    assert.equal(sentBody.deliveries[0].historySaved, false);
+    assert.match(sentBody.message, /history was not saved/i);
+    assert.equal(gmailCalls, 1);
+    const again = await business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
+      to: "shop@example.com", subject: "Hello", text: "Hello", pipelineId: PIPELINE,
+    }));
+    assert.equal(again.status, 403);
+    assert.equal(gmailCalls, 1);
+  });
+
   it("rejects a mixed original list before reservation and records one tracked event", async () => {
     resetRoute();
     seedInbox();
@@ -1792,6 +1867,340 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
     assert.equal(gmailCalls, callsBefore);
     assert.equal(psql("select state from public.contact_send_reservations where right_key = 'shop@example.com'"), "stopped");
     assert.equal(psql("select count(*) from public.contact_recipient_stops"), "0");
+  });
+
+  it("keeps a permanent stop when a committed cooldown would replace it", async () => {
+    resetRoute();
+    const reasons = [
+      ["stop", "explicit_stop"],
+      ["no", "negative_reply_no"],
+      ["bounce", "bounce_invalid_contact"],
+    ] as const;
+    psql(`create or replace function public.review_suppress_try(p_target text, p_until timestamptz)
+      returns text language plpgsql as $try$
+      begin
+        return public.business_suppress_apply('${USER_A}'::uuid, p_target, 'cooldown', 'changed', p_until)::text;
+      exception when others then
+        return sqlerrm;
+      end $try$`);
+    let pipe = 0;
+    for (const [kind, reason] of reasons) {
+      pipe += 1;
+      const id = `cdcdcdcd-cdcd-4dcd-8dcd-${String(pipe).padStart(12, "0")}`;
+      const target = `permanent-${kind}`;
+      psql(`insert into public.business_targets (id) values ('${target}')`);
+      psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${id}', '${USER_A}', '${target}', 'CLAIMED')`);
+      psql(`insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at) values ('${target}', '${USER_A}', now(), now())`);
+      psql(`select public.business_event_write('${USER_A}'::uuid, '${target}', '${kind}', 'email', '{}'::jsonb)`);
+      const future = psql(`select public.review_suppress_try('${target}', now() + interval '2 days')`);
+      assert.match(future, /PERMANENT_STOP_KEPT/, kind);
+      assert.equal(psql(`select reason from public.business_suppressions where target_id = '${target}'`), reason, kind);
+      assert.equal(psql(`select count(*) from public.business_suppressions where target_id = '${target}' and suppressed_until is null`), "1", kind);
+      assert.equal(psql(`select count(*) from public.business_suppressions where target_id = '${target}' and type = 'cooldown'`), "0", kind);
+      assert.equal(psql(`select status from public.business_pipeline where target_id = '${target}'`), "SUPPRESSED", kind);
+      const past = psql(`select public.review_suppress_try('${target}', now() - interval '1 day')`);
+      assert.match(past, /COOLDOWN_UNTIL_PAST/, kind);
+      assert.equal(psql(`select reason from public.business_suppressions where target_id = '${target}'`), reason, kind);
+      const invalid = psqlStatus(`select public.business_suppress_apply('${USER_A}'::uuid, '${target}', 'cooldown', 'changed', 'not-a-date'::timestamptz)`);
+      assert.notEqual(invalid, 0, kind);
+      assert.equal(psql(`select reason from public.business_suppressions where target_id = '${target}'`), reason, kind);
+    }
+
+    psql(`insert into public.business_targets (id) values ('cooldown-only')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000010', '${USER_A}', 'cooldown-only', 'CLAIMED')`);
+    psql(`insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at) values ('cooldown-only', '${USER_A}', now(), now())`);
+    const openCooldown = psql(`select public.review_suppress_try('cooldown-only', now() + interval '2 days')`);
+    assert.match(openCooldown, /"status"\s*:\s*"COOLDOWN"/);
+    assert.equal(psql(`select type from public.business_suppressions where target_id = 'cooldown-only'`), "cooldown");
+    assert.equal(psql(`select count(*) from public.business_claims where target_id = 'cooldown-only'`), "0");
+    assert.equal(psql(`select public.business_claim_finish('${USER_A}'::uuid, 'cooldown-only')->>'error'`), "TARGET_SUPPRESSED");
+
+    psql(`insert into public.business_targets (id) values ('past-only')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000011', '${USER_A}', 'past-only', 'CLAIMED')`);
+    const pastOnly = psql(`select public.review_suppress_try('past-only', now() - interval '1 minute')`);
+    assert.match(pastOnly, /COOLDOWN_UNTIL_PAST/);
+    assert.equal(psql(`select count(*) from public.business_suppressions where target_id = 'past-only'`), "0");
+    assert.equal(psql(`select status from public.business_pipeline where target_id = 'past-only'`), "CLAIMED");
+    const infinite = psql(`select public.review_suppress_try('past-only', 'infinity'::timestamptz)`);
+    assert.match(infinite, /COOLDOWN_UNTIL_INVALID/);
+    assert.equal(psql(`select count(*) from public.business_suppressions where target_id = 'past-only'`), "0");
+
+    for (const [kind, reason] of reasons) {
+      const target = `race-cooldown-${kind}`;
+      const id = `cdcdcdcd-cdcd-4dcd-8dcd-${String(20 + reasons.findIndex((item) => item[0] === kind)).padStart(12, "0")}`;
+      psql(`insert into public.business_targets (id) values ('${target}')`);
+      psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('${id}', '${USER_A}', '${target}', 'CLAIMED')`);
+      psql(`insert into public.business_claims (target_id, claimed_by, claimed_at, last_activity_at) values ('${target}', '${USER_A}', now(), now())`);
+      const waiting = openSession();
+      const writer = openSession();
+      try {
+        await writer.query("begin");
+        await writer.query(`select public.business_lock_target('${target}')`);
+        let finished = false;
+        const pending = waiting.query(`begin; select public.business_suppress_apply('${USER_A}'::uuid, '${target}', 'cooldown', 'changed', now() + interval '2 days')::text; commit`).then((value) => {
+          finished = true;
+          return value;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(finished, false, kind);
+        await writer.query(`select public.business_event_write('${USER_A}'::uuid, '${target}', '${kind}', 'email', '{}'::jsonb)`);
+        await writer.query("commit");
+        const cooldown = await pending;
+        assert.match(cooldown, /PERMANENT_STOP_KEPT/, kind);
+      } finally {
+        writer.close();
+        waiting.close();
+      }
+      assert.equal(psql(`select reason from public.business_suppressions where target_id = '${target}' and suppressed_until is null`), reason, kind);
+      assert.equal(psql(`select count(*) from public.business_suppressions where target_id = '${target}' and type = 'cooldown'`), "0", kind);
+      assert.equal(psql(`select status from public.business_pipeline where target_id = '${target}'`), "SUPPRESSED", kind);
+    }
+
+    state.tables.business_targets = [{ id: "route-cooldown", name: "Route Shop", source: "places", source_id: "route-cooldown" }];
+    psql(`insert into public.business_targets (id) values ('route-cooldown')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000030', '${USER_A}', 'route-cooldown', 'CLAIMED')`);
+    const suppress = await import("../../app/api/business/suppress/route");
+    const pastRoute = await suppress.POST(request("https://autoaffi.test/api/business/suppress", USER_A, {
+      targetId: "route-cooldown",
+      type: "cooldown",
+      reason: "changed",
+      suppressedUntil: "2000-01-01T00:00:00.000Z",
+    }));
+    assert.equal(pastRoute.status, 400);
+    const invalidRoute = await suppress.POST(request("https://autoaffi.test/api/business/suppress", USER_A, {
+      targetId: "route-cooldown",
+      type: "cooldown",
+      reason: "changed",
+      suppressedUntil: "not-a-date",
+    }));
+    assert.equal(invalidRoute.status, 400);
+    assert.equal(psql(`select count(*) from public.business_suppressions where target_id = 'route-cooldown'`), "0");
+    const saved = await suppress.POST(request("https://autoaffi.test/api/business/suppress", USER_A, {
+      targetId: "route-cooldown",
+      type: "cooldown",
+      reason: "season",
+      suppressedUntil: "2099-01-01T00:00:00.000Z",
+    }));
+    const savedBody = await saved.json();
+    assert.equal(saved.status, 200, JSON.stringify(savedBody));
+    assert.equal(psql(`select type from public.business_suppressions where target_id = 'route-cooldown'`), "cooldown");
+    assert.equal(psql(`select status from public.business_pipeline where target_id = 'route-cooldown'`), "COOLDOWN");
+
+    state.tables.business_targets = [{ id: "route-permanent", name: "Permanent Shop", source: "places", source_id: "route-permanent" }];
+    psql(`insert into public.business_targets (id) values ('route-permanent')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000031', '${USER_A}', 'route-permanent', 'CLAIMED')`);
+    psql(`select public.business_event_write('${USER_A}'::uuid, 'route-permanent', 'stop', 'email', '{}'::jsonb)`);
+    const kept = await suppress.POST(request("https://autoaffi.test/api/business/suppress", USER_A, {
+      targetId: "route-permanent",
+      type: "cooldown",
+      reason: "changed",
+      suppressedUntil: "2099-01-01T00:00:00.000Z",
+    }));
+    const keptBody = await kept.json();
+    assert.equal(kept.status, 409, JSON.stringify(keptBody));
+    assert.equal(keptBody.error, "PERMANENT_STOP_KEPT");
+    assert.equal(keptBody.suppression, undefined);
+    assert.equal(psql(`select reason from public.business_suppressions where target_id = 'route-permanent'`), "explicit_stop");
+    assert.equal(psql(`select count(*) from public.business_suppressions where target_id = 'route-permanent' and type = 'cooldown'`), "0");
+  });
+
+  it("does not let a cooldown that expires during the lock replace an active suppression", async () => {
+    resetRoute();
+    psql(`create or replace function public.review_suppress_try(p_target text, p_until timestamptz)
+      returns text language plpgsql as $try$
+      begin
+        return public.business_suppress_apply('${USER_A}'::uuid, p_target, 'cooldown', 'changed', p_until)::text;
+      exception when others then
+        return sqlerrm;
+      end $try$`);
+    psql(`insert into public.business_targets (id) values ('active-cooldown')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000040', '${USER_A}', 'active-cooldown', 'COOLDOWN')`);
+    psql(`insert into public.business_suppressions (target_id, type, reason, suppressed_until) values ('active-cooldown', 'cooldown', 'keep-active', now() + interval '1 day')`);
+    const holder = openSession();
+    const writer = openSession();
+    try {
+      await holder.query("begin");
+      await holder.query("select public.business_lock_target('active-cooldown')");
+      let finished = false;
+      const pending = writer.query("select public.review_suppress_try('active-cooldown', clock_timestamp() + interval '1 second')", 8000).then((value) => {
+        finished = true;
+        return value;
+      });
+      let waiting = false;
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        if (psql("select count(*) from pg_locks where granted = false") !== "0") {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(waiting, true);
+      assert.equal(finished, false);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      assert.equal(finished, false);
+      await holder.query("commit");
+      const expired = await pending;
+      assert.match(expired, /COOLDOWN_UNTIL_PAST/);
+    } finally {
+      holder.close();
+      writer.close();
+    }
+    assert.equal(psql("select reason from public.business_suppressions where target_id = 'active-cooldown'"), "keep-active");
+    assert.equal(psql("select count(*) from public.business_suppressions where target_id = 'active-cooldown'"), "1");
+    assert.equal(psql("select suppressed_until > now() + interval '12 hours' from public.business_suppressions where target_id = 'active-cooldown'"), "t");
+    assert.equal(psql("select status from public.business_pipeline where target_id = 'active-cooldown'"), "COOLDOWN");
+
+    psql(`insert into public.business_targets (id) values ('future-cooldown')`);
+    psql(`insert into public.business_pipeline (id, user_id, target_id, status) values ('cdcdcdcd-cdcd-4dcd-8dcd-000000000041', '${USER_A}', 'future-cooldown', 'CLAIMED')`);
+    const futureHolder = openSession();
+    const futureWriter = openSession();
+    try {
+      await futureHolder.query("begin");
+      await futureHolder.query("select public.business_lock_target('future-cooldown')");
+      let finished = false;
+      const pending = futureWriter.query("select public.review_suppress_try('future-cooldown', clock_timestamp() + interval '2 days')", 8000).then((value) => {
+        finished = true;
+        return value;
+      });
+      let waiting = false;
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        if (psql("select count(*) from pg_locks where granted = false") !== "0") {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(waiting, true);
+      assert.equal(finished, false);
+      await futureHolder.query("commit");
+      const saved = await pending;
+      assert.match(saved, /"status"\s*:\s*"COOLDOWN"/);
+    } finally {
+      futureHolder.close();
+      futureWriter.close();
+    }
+    assert.equal(psql("select type from public.business_suppressions where target_id = 'future-cooldown'"), "cooldown");
+    assert.equal(psql("select status from public.business_pipeline where target_id = 'future-cooldown'"), "COOLDOWN");
+  });
+
+  it("reads a recipient stop saved while handoff waits on the company lock", async () => {
+    const paths = [
+      { name: "contact-manager", pipeline: "33333333-3333-4333-8333-333333333351", recipient: "wait-manager@example.com", contact: "44444444-4444-4444-8444-444444444451" },
+      { name: "business-finder", pipeline: "33333333-3333-4333-8333-333333333352", recipient: "wait-business@example.com", contact: "44444444-4444-4444-8444-444444444452" },
+    ] as const;
+    for (const pathCase of paths) {
+      resetRoute();
+      seedInbox();
+      allowBusiness(pathCase.pipeline, pathCase.recipient);
+      seedContact({
+        id: pathCase.contact,
+        user_id: USER_A,
+        source_type: "business-finder",
+        source_record_id: pathCase.pipeline,
+        email: pathCase.recipient,
+        name: "Waiting Shop",
+        status: "new",
+        do_not_contact: false,
+        do_not_contact_reason: null,
+        is_archived: false,
+      });
+      const callsBefore = gmailCalls;
+      const target = `target-${pathCase.pipeline}`;
+      const response = await whileTargetLocked(target, async (holder) => {
+        await holder.query(`select public.contact_release_record_stop(jsonb_build_object(
+          'actor_id', '${USER_A}',
+          'recipient', '${pathCase.recipient}',
+          'source_type', 'business-finder',
+          'source_record_id', '${pathCase.pipeline}'
+        ))`);
+      }, async () => {
+        if (pathCase.name === "contact-manager") {
+          const contact = await import("../../app/api/contact-manager/send-email/route");
+          return contact.POST(request("https://autoaffi.test/api/contact-manager/send-email", USER_A, {
+            contactId: pathCase.contact,
+            message: "We can visit on Friday.",
+          }));
+        }
+        const business = await import("../../app/api/business/email/send/route");
+        return business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
+          to: pathCase.recipient,
+          subject: "Hello",
+          text: "We can visit on Friday.",
+          pipelineId: pathCase.pipeline,
+        }));
+      });
+      const body = await response.json();
+      assert.equal(response.status, 403, `${pathCase.name} ${JSON.stringify(body)}`);
+      assert.equal(body.error, "STOP_HAS_PRIORITY", pathCase.name);
+      assert.equal(gmailCalls, callsBefore, pathCase.name);
+      assert.equal(psql(`select state from public.contact_send_reservations where right_key = '${pathCase.recipient}'`), "stopped", pathCase.name);
+      assert.equal(psql(`select count(*) from public.business_suppressions where target_id = '${target}'`), "0", pathCase.name);
+      assert.equal(psql(`select count(*) from public.contact_recipient_stops where recipient_identity = '${pathCase.recipient}'`), "1", pathCase.name);
+    }
+
+    const rechecks = [
+      {
+        name: "archive",
+        pipeline: "33333333-3333-4333-8333-333333333353",
+        recipient: "wait-archive@example.com",
+        reason: "CONTACT_ARCHIVED",
+        state: "stopped",
+      },
+      {
+        name: "permission",
+        pipeline: "33333333-3333-4333-8333-333333333354",
+        recipient: "wait-permission@example.com",
+        reason: "PRODUCT_RULE_MISSING",
+        state: "unclear",
+      },
+      {
+        name: "binding",
+        pipeline: "33333333-3333-4333-8333-333333333355",
+        recipient: "wait-binding@example.com",
+        reason: "ADDRESS_NOT_CONFIRMED",
+        state: "stopped",
+      },
+    ] as const;
+    for (const item of rechecks) {
+      psql(`insert into public.contact_address_bindings (user_id, source_type, source_record_id, channel, recipient_identity, confirmed_by)
+        values ('${USER_A}', 'business-finder', '${item.pipeline}', 'email', '${item.recipient}', 'server')`);
+      psql(`insert into public.contact_permitted_actions (user_id, channel, recipient_identity, action)
+        values ('${USER_A}', 'email', '${item.recipient}', 'first_outreach') on conflict do nothing`);
+      psql(`insert into public.business_targets (id) values ('target-${item.pipeline}') on conflict do nothing`);
+      psql(`insert into public.business_pipeline (id, user_id, target_id, status)
+        values ('${item.pipeline}', '${USER_A}', 'target-${item.pipeline}', 'CLAIMED')`);
+      psql(`insert into public.contact_manager_items (id, user_id, source_type, source_record_id, email, do_not_contact, is_archived)
+        values ('44444444-4444-4444-8444-${item.pipeline.slice(-12)}', '${USER_A}', 'business-finder', '${item.pipeline}', '${item.recipient}', false, false)`);
+      psql(`insert into public.contact_send_reservations (
+        user_id, channel, action, right_key, recipient_identity, source_type, source_record_id, state
+      ) values (
+        '${USER_A}', 'email', 'first_outreach', '${item.recipient}', '${item.recipient}', 'business-finder', '${item.pipeline}', 'reserved'
+      )`);
+      const callsBefore = gmailCalls;
+      const handoff = openSession();
+      let result = "";
+      try {
+        result = await whileTargetLocked(`target-${item.pipeline}`, async (holder) => {
+          if (item.name === "archive") {
+            await holder.query(`update public.contact_manager_items set is_archived = true where source_record_id = '${item.pipeline}'`);
+          } else if (item.name === "permission") {
+            await holder.query(`delete from public.contact_permitted_actions where recipient_identity = '${item.recipient}'`);
+          } else {
+            await holder.query(`update public.contact_address_bindings set recipient_identity = 'other-${item.recipient}' where source_record_id = '${item.pipeline}'`);
+          }
+        }, () => handoff.query(`select public.contact_release_handoff(jsonb_build_object(
+          'actor_id', '${USER_A}', 'action', 'first_outreach', 'right_key', '${item.recipient}',
+          'source_record_id', '${item.pipeline}', 'recipient', '${item.recipient}', 'inbox_id', '${INBOX}'
+        ))->>'reason'`, 8000));
+      } finally {
+        handoff.close();
+      }
+      assert.match(result, new RegExp(item.reason), item.name);
+      assert.equal(psql(`select state from public.contact_send_reservations where right_key = '${item.recipient}'`), item.state, item.name);
+      assert.equal(gmailCalls, callsBefore, item.name);
+    }
   });
 
   it("keeps the form promises and the profile client from requesting a reply", () => {

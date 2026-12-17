@@ -702,6 +702,110 @@ function humanizeSendError(message: string) {
   return raw;
 }
 
+type TrackedDelivery = {
+  close: boolean;
+  success: boolean;
+  message: string;
+  refresh: boolean;
+};
+
+function trackedDelivery(close: boolean, message: string, success = false, refresh = false): TrackedDelivery {
+  return { close, success, message, refresh };
+}
+
+function deliveryFromCode(code: unknown): TrackedDelivery | null {
+  if (code === "STOP_HAS_PRIORITY") {
+    return trackedDelivery(true, "This company is stopped. Do not send again.");
+  }
+  if (code === "ONE_REPLY_ALREADY_USED") {
+    return trackedDelivery(true, "A tracked message was already sent to this company. Do not send again.");
+  }
+  if (code === "BUSINESS_SUPPRESSED") {
+    return trackedDelivery(true, "Outreach to this company is blocked. Nothing was sent.");
+  }
+  if (code === "DELIVERY_UNCLEAR" || code === "DELIVERY_UNRESOLVED" || code === "sent") {
+    return trackedDelivery(true, "The outcome is unknown. Do not send again.");
+  }
+  return null;
+}
+
+function deliveryFromClaim(claimData: { error?: unknown; details?: unknown } | null): TrackedDelivery {
+  if (claimData?.error === "Target is suppressed and cannot be claimed") {
+    return trackedDelivery(true, "Outreach to this company is blocked. Nothing was sent.");
+  }
+  return trackedDelivery(
+    false,
+    humanizeSendError(String(claimData?.details || claimData?.error || "Failed to claim target before tracked outreach."))
+  );
+}
+
+const EDITABLE_SEND_ERRORS = new Set([
+  "SUBJECT_REQUIRED",
+  "BODY_REQUIRED",
+  "INVALID_REPLY_TO",
+  "TO_REQUIRED",
+  "ADDRESS_NOT_CONFIRMED",
+  "RESERVATION_UNAVAILABLE",
+  "PRODUCT_RULE_MISSING",
+  "PURPOSE_NOT_VERIFIED",
+  "PROVIDER_NOT_SUPPORTED_YET",
+  "CONNECTED_INBOX_EMAIL_INVALID",
+  "NO_ACTIVE_CONNECTED_INBOX",
+  "NO_ACTIVE_PROVIDER_TOKEN",
+  "TOKEN_REFRESH_FAILED",
+  "TOKEN_REFRESH_SAVE_FAILED",
+  "GMAIL_SEND_FAILED",
+]);
+
+function deliveryFromSend(sendOk: boolean, sendStatus: number, sendData: {
+  ok?: boolean;
+  error?: unknown;
+  message?: unknown;
+  finishSaved?: boolean;
+  historySaved?: boolean;
+  sent?: { to?: unknown; providerMessageId?: unknown } | null;
+  deliveries?: Array<{ state?: string; to?: unknown; providerMessageId?: unknown; finishSaved?: boolean; historySaved?: boolean } | null> | null;
+} | null, recipientEmail: string): TrackedDelivery {
+  const list = sendData?.deliveries;
+  const one = Array.isArray(list) && list.length === 1 ? list[0] : null;
+  const id = sendData?.sent?.providerMessageId;
+  const accepted = Boolean(
+    one?.state === "sent" &&
+    typeof sendData?.sent?.to === "string" &&
+    sendData.sent.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase() &&
+    typeof id === "string" && id.trim().length > 0 &&
+    one.providerMessageId === id &&
+    typeof one.to === "string" &&
+    one.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase()
+  );
+  if (accepted && one && sendData?.sent) {
+    const finished = sendOk && sendData.ok === true && !sendData.error &&
+      sendData.finishSaved === true && one.finishSaved === true;
+    const logged = sendData.historySaved === true && one.historySaved === true;
+    return trackedDelivery(
+      true,
+      !finished
+        ? "Gmail accepted the message. The status needs to be checked. Do not send again."
+        : !logged
+        ? "Gmail accepted the message. The history was not saved. Do not send again."
+        : "Gmail accepted the message. Autoaffi saved it in your history.",
+      finished && logged,
+      true
+    );
+  }
+  if (sendData?.sent || (Array.isArray(list) && list.some((item) => item?.state === "sent"))) {
+    return trackedDelivery(true, "Check the delivery status. Do not send again.");
+  }
+  const coded = deliveryFromCode(sendData?.error) || deliveryFromCode(one?.state);
+  if (coded) return coded;
+  if (!sendData || sendData.ok || sendStatus >= 500) {
+    return trackedDelivery(true, "The outcome is unknown. Do not send again.");
+  }
+  if (EDITABLE_SEND_ERRORS.has(String(sendData.error || ""))) {
+    return trackedDelivery(false, humanizeSendError(String(sendData.message || sendData.error || "Failed to continue tracked outreach.")));
+  }
+  return trackedDelivery(true, "The outcome is unknown. Do not send again.");
+}
 
 function formatRelativeDate(value?: string | null) {
   if (!value) return "—";
@@ -1105,14 +1209,16 @@ export default function BusinessFinderPage() {
   const [senderYouTube, setSenderYouTube] = useState("");
   const [senderFacebook, setSenderFacebook] = useState("");
 
-  const [sending, setSending] = useState(false);
+  const [sendingTargetKey, setSendingTargetKey] = useState<string | null>(null);
   const [sendSuccess, setSendSuccess] = useState(false);
   const [sendMessage, setSendMessage] = useState<string | null>(null);
-const [lastSentTargetKey, setLastSentTargetKey] = useState<string | null>(null);
-const [lastSentAtMs, setLastSentAtMs] = useState<number | null>(null);
+  const [closedSends, setClosedSends] = useState<Record<string, { message: string; success: boolean }>>({});
+  const selectedTargetRef = useRef("");
+  const useOwnEmailRef = useRef(false);
+  const guidanceRequestRef = useRef(0);
 
-
-
+  selectedTargetRef.current = selectedResult ? getTargetKey(selectedResult) : "";
+  useOwnEmailRef.current = useOwnEmail;
   const emailConnected = !!emailStatus?.connected;
 
   const senderProfile = useMemo<SenderProfile>(
@@ -1252,7 +1358,12 @@ const [lastSentAtMs, setLastSentAtMs] = useState<number | null>(null);
     setEmailBody(picked.body);
   }, [selectedTemplate, selectedResult, templateSet, useOwnEmail]);
 
+  function retireGuidanceRequests() {
+    guidanceRequestRef.current += 1;
+  }
+
   async function runSearch() {
+    retireGuidanceRequests();
     setSearchLoading(true);
     setSendSuccess(false);
     setSendMessage(null);
@@ -1313,15 +1424,18 @@ const [lastSentAtMs, setLastSentAtMs] = useState<number | null>(null);
   }
 
   async function handleSelectCompany(result: SearchResult) {
+    const requestId = ++guidanceRequestRef.current;
+    const key = getTargetKey(result);
     setSelectedResult(result);
     setGuidance(null);
     setGuidanceLoading(true);
-    setSendSuccess(false);
-setSendMessage(null);
-setLastSentTargetKey(null);
-setLastSentAtMs(null);
+    const closedSend = closedSends[getTargetKey(result)];
+    setSendSuccess(closedSend?.success === true);
+    setSendMessage(closedSend?.message ?? null);
 setUseOwnEmail(false);
 setSelectedTemplate("staff_income");
+    const suggestionIsCurrent = () =>
+      guidanceRequestRef.current === requestId && selectedTargetRef.current === key;
 
     try {
       const res = await fetch("/api/business/outreach-guidance", {
@@ -1332,31 +1446,57 @@ setSelectedTemplate("staff_income");
           sourceId: result.target.sourceId,
         }),
       });
+      if (!suggestionIsCurrent()) return;
 
       if (!res.ok) {
         setGuidance(null);
-        const fallback = buildFallbackMessage(result, senderProfile);
-        setEmailSubject(`Quick idea for someone at ${result.target.name}`);
-        setEmailBody(fallback);
+        if (!useOwnEmailRef.current) {
+          setEmailSubject(`Quick idea for someone at ${result.target.name}`);
+          setEmailBody(buildFallbackMessage(result, senderProfile));
+        }
         return;
       }
 
       const data = (await res.json()) as GuidanceResponse;
+      if (!suggestionIsCurrent()) return;
       setGuidance(data.guidance ?? null);
-
-      const nextTemplateSet = buildTemplateSet(
-        result,
-        data.guidance ?? null,
-        senderProfile
-      );
-      setEmailSubject(nextTemplateSet.staff_income.subject);
-      setEmailBody(nextTemplateSet.staff_income.body);
+      if (!useOwnEmailRef.current) {
+        const nextTemplateSet = buildTemplateSet(
+          result,
+          data.guidance ?? null,
+          senderProfile
+        );
+        setEmailSubject(nextTemplateSet.staff_income.subject);
+        setEmailBody(nextTemplateSet.staff_income.body);
+      }
     } catch {
+      if (!suggestionIsCurrent()) return;
       setGuidance(null);
-      setEmailSubject(`Quick idea for someone at ${result.target.name}`);
-      setEmailBody(buildFallbackMessage(result, senderProfile));
+      if (!useOwnEmailRef.current) {
+        setEmailSubject(`Quick idea for someone at ${result.target.name}`);
+        setEmailBody(buildFallbackMessage(result, senderProfile));
+      }
     } finally {
-      setGuidanceLoading(false);
+      if (suggestionIsCurrent()) setGuidanceLoading(false);
+    }
+  }
+
+  function closeTrackedSend(key: string, message: string, success: boolean) {
+    setClosedSends((current) => ({ ...current, [key]: { message, success } }));
+    if (selectedTargetRef.current === key) {
+      setSendSuccess(success);
+      setSendMessage(message);
+    }
+  }
+
+  function showTrackedDelivery(key: string, decision: TrackedDelivery) {
+    if (decision.close) {
+      closeTrackedSend(key, decision.message, decision.success);
+      return;
+    }
+    if (selectedTargetRef.current === key) {
+      setSendSuccess(false);
+      setSendMessage(decision.message);
     }
   }
 
@@ -1364,22 +1504,13 @@ setSelectedTemplate("staff_income");
   if (!selectedResult) return;
 
   const targetKey = getTargetKey(selectedResult);
-  const nowMs = Date.now();
+  const heldSend = closedSends[targetKey];
 
-  if (sending) {
-    return;
-  }
-
-  if (
-    lastSentTargetKey &&
-    lastSentAtMs &&
-    lastSentTargetKey === targetKey &&
-    nowMs - lastSentAtMs < 90_000
-  ) {
-    setSendSuccess(false);
-    setSendMessage(
-      "A tracked message was already sent to this company recently. Wait a moment before sending again."
-    );
+  if (sendingTargetKey || heldSend) {
+    if (heldSend && selectedTargetRef.current === targetKey) {
+      setSendSuccess(heldSend.success);
+      setSendMessage(heldSend.message);
+    }
     return;
   }
 
@@ -1414,9 +1545,12 @@ setSelectedTemplate("staff_income");
     return;
   }
 
-  setSending(true);
-  setSendSuccess(false);
-  setSendMessage(null);
+  setSendingTargetKey(targetKey);
+  if (selectedTargetRef.current === targetKey) {
+    setSendSuccess(false);
+    setSendMessage(null);
+  }
+  let sendStarted = false;
 
   try {
     const claimRes = await fetch("/api/business/pipeline/claim", {
@@ -1440,14 +1574,8 @@ setSelectedTemplate("staff_income");
     const claimData = await claimRes.json().catch(() => null);
 
     if (!claimRes.ok || !claimData?.ok) {
-      if (claimData?.error === "Target is suppressed and cannot be claimed") {
-        throw new Error("Outreach to this company is blocked. Nothing was sent.");
-      }
-      throw new Error(
-        claimData?.details ||
-          claimData?.error ||
-          "Failed to claim target before tracked outreach."
-      );
+      showTrackedDelivery(targetKey, deliveryFromClaim(claimData));
+      return;
     }
 
     const detailsRes = await fetch("/api/business/details", {
@@ -1464,13 +1592,14 @@ setSelectedTemplate("staff_income");
     const pipelineId = detailsData?.pipeline?.id as string | undefined;
 
     if (!detailsRes.ok || !detailsData?.ok || !targetId || !pipelineId) {
-      throw new Error(
-        detailsData?.details ||
-          detailsData?.error ||
-          "Could not resolve the pipeline for tracked outreach."
-      );
+      showTrackedDelivery(targetKey, trackedDelivery(
+        false,
+        humanizeSendError(String(detailsData?.details || detailsData?.error || "Could not resolve the pipeline for tracked outreach."))
+      ));
+      return;
     }
 
+    sendStarted = true;
     const sendRes = await fetch("/api/business/email/send", {
       method: "POST",
       headers: buildHeaders(),
@@ -1483,68 +1612,30 @@ setSelectedTemplate("staff_income");
     });
 
     const sendData = await sendRes.json().catch(() => null);
-    const list = sendData?.deliveries;
-    const one = Array.isArray(list) && list.length === 1 ? list[0] : null;
-    const id = sendData?.sent?.providerMessageId;
-    const accepted =
-      one?.state === "sent" &&
-      typeof sendData.sent?.to === "string" &&
-      sendData.sent.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase() &&
-      typeof id === "string" && id.trim().length > 0 &&
-      one.providerMessageId === id &&
-      typeof one.to === "string" &&
-      one.to.trim().toLowerCase() === recipientEmail.trim().toLowerCase();
-
-    if (!accepted) {
-      if (sendData?.sent || (Array.isArray(list) && list.some((item: { state?: string } | null) => item?.state === "sent"))) {
-        throw new Error("Check the delivery status. Do not send again.");
+    const decision = deliveryFromSend(sendRes.ok, sendRes.status, sendData, recipientEmail);
+    showTrackedDelivery(targetKey, decision);
+    if (decision.refresh) {
+      try {
+        await Promise.all([loadSummary(), loadPipeline(), loadEmailStatus()]);
+      } catch {
+        // The Gmail result above stays visible when the later refresh fails.
       }
-      if (!sendRes.ok && sendData?.ok === false && sendData.error === "BUSINESS_SUPPRESSED" && (!list || one?.state === "BUSINESS_SUPPRESSED")) {
-        throw new Error("Outreach to this company is blocked. Nothing was sent.");
-      }
-      if (
-        !sendData ||
-        sendData.ok ||
-        sendData.error === "sent" ||
-        sendData.error === "BUSINESS_SUPPRESSED" ||
-        sendData.error === "DELIVERY_UNCLEAR" ||
-        sendData.error === "DELIVERY_UNRESOLVED"
-      ) {
-        throw new Error("The outcome is unknown. Do not send again.");
-      }
-      throw new Error(sendData.message || sendData.error || "The outcome is unknown. Do not send again.");
     }
-
-    setLastSentTargetKey(targetKey);
-    setLastSentAtMs(Date.now());
-    const finished = sendRes.ok && sendData.ok === true && !sendData.error &&
-      sendData.finishSaved === true && one.finishSaved === true;
-    const logged = sendData.historySaved === true && one.historySaved === true;
-    setSendSuccess(finished && logged);
-    setSendMessage(
-      !finished
-        ? "Gmail accepted the message. The status needs to be checked. Do not send again."
-        : !logged
-        ? "Gmail accepted the message. The history was not saved. Do not send again."
-        : "Gmail accepted the message. Autoaffi saved it in your history."
-    );
-
-    try {
-      await Promise.all([loadSummary(), loadPipeline(), loadEmailStatus()]);
-    } catch {
-      // The Gmail result above stays visible when the later refresh fails.
+  } catch (err: unknown) {
+    if (sendStarted) {
+      showTrackedDelivery(targetKey, trackedDelivery(true, "The outcome is unknown. Do not send again."));
+    } else if (selectedTargetRef.current === targetKey) {
+      const raw = err instanceof Error ? err.message : "Failed to continue tracked outreach.";
+      setSendSuccess(false);
+      setSendMessage(humanizeSendError(raw));
     }
-  } catch (err: any) {
-    setSendMessage(
-      humanizeSendError(err?.message || "Failed to continue tracked outreach.")
-    );
-    setSendSuccess(false);
   } finally {
-    setSending(false);
+    setSendingTargetKey((current) => current === targetKey ? null : current);
   }
 }
 
 async function handleRefreshSearch() {
+  retireGuidanceRequests();
   setKeyword("");
   setCountry("US");
   setCity("");
@@ -1564,13 +1655,14 @@ async function handleRefreshSearch() {
   setEmailBody("");
   setSendSuccess(false);
 setSendMessage(null);
-setLastSentTargetKey(null);
-setLastSentAtMs(null);
 setSearchMessage(null);
 }
 
   const step2Open = !!selectedResult;
   const step3Open = !!selectedResult && !!emailBody.trim();
+  const trackedSendClosed = Boolean(selectedResult && closedSends[getTargetKey(selectedResult)]);
+  const sendingThisCompany = Boolean(selectedResult && sendingTargetKey === getTargetKey(selectedResult));
+  const anotherSendInFlight = Boolean(selectedResult && sendingTargetKey && sendingTargetKey !== getTargetKey(selectedResult));
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-6">
@@ -2390,10 +2482,10 @@ Reset
                       <button
                         type="button"
                         onClick={handleSendMessage}
-                        disabled={sending || !emailConnected}
+                        disabled={sendingThisCompany || anotherSendInFlight || !emailConnected || trackedSendClosed}
                         className="inline-flex items-center gap-2 rounded-xl border border-yellow-400/40 bg-yellow-400/10 px-5 py-3 text-sm font-semibold text-yellow-300 transition hover:bg-yellow-400/15 disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        {sending ? (
+                        {sendingThisCompany ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
                             Processing
@@ -2405,6 +2497,12 @@ Reset
                           </>
                         )}
                       </button>
+
+                      {anotherSendInFlight && (
+                        <div className="text-sm leading-6 text-slate-300">
+                          Another send is still in progress. This company is not sent yet.
+                        </div>
+                      )}
 
                       <button
                         type="button"

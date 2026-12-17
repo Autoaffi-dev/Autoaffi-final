@@ -270,7 +270,13 @@ describe("customer contact view", () => {
     const finder = fs.readFileSync(path.join(process.cwd(), "app/login/dashboard/business-finder/page.tsx"), "utf8");
     assert.match(finder, /The history was not saved/);
     assert.match(finder, /Outreach to this company is blocked/);
-    assert.match(finder, /setSendSuccess\(finished && logged\)/);
+    assert.match(finder, /finished && logged/);
+    assert.match(finder, /closeTrackedSend\(key, decision\.message, decision\.success\)/);
+    assert.match(finder, /trackedSendClosed/);
+    assert.equal(finder.includes("Wait a moment before sending again"), false);
+    assert.equal(finder.includes('message.includes("Do not send again")'), false);
+    assert.equal(finder.includes('message.includes("Nothing was sent")'), false);
+    assert.equal(finder.includes('message.includes("The outcome is unknown")'), false);
     assert.match(interpretContactSend({ delivery: "unclear" }).message, /unknown/i);
     assert.match(interpretContactSend({ error: "STOP_HAS_PRIORITY" }).message, /off/i);
     assert.equal(interpretContactSend({ error: "ONE_REPLY_ALREADY_USED" }).closeSend, true);

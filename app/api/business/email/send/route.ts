@@ -101,43 +101,47 @@ async function rememberAcceptedReceipt(input: {
   providerMessageId: string;
   providerThreadId: string | null;
 }): Promise<boolean> {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("business_pipeline")
-    .select("target_id")
-    .eq("id", input.pipelineId)
-    .eq("user_id", input.userId)
-    .maybeSingle();
-  const targetId = !error && data && typeof (data as { target_id?: unknown }).target_id === "string"
-    ? (data as { target_id: string }).target_id
-    : "";
-  if (!targetId) return false;
-  const meta = {
-    providerMessageId: input.providerMessageId,
-    providerThreadId: input.providerThreadId,
-    attemptId: input.attemptId,
-    pipelineId: input.pipelineId,
-    recipient: input.recipient,
-    inboxId: input.inboxId,
-    inboxEmail: input.inboxEmail,
-    source: "business_finder",
-  };
-  const writeReceipt = () => recordBusinessEvent({
-    userId: input.userId,
-    targetId,
-    eventType: "sent",
-    channel: "email",
-    meta,
-  });
   try {
-    const first = await writeReceipt();
-    if (first.saved) return true;
-  } catch {
-    // The message was already accepted. Only the history write may be repeated.
-  }
-  try {
-    const second = await writeReceipt();
-    return second.saved;
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("business_pipeline")
+      .select("target_id")
+      .eq("id", input.pipelineId)
+      .eq("user_id", input.userId)
+      .maybeSingle();
+    const targetId = !error && data && typeof (data as { target_id?: unknown }).target_id === "string"
+      ? (data as { target_id: string }).target_id
+      : "";
+    if (!targetId) return false;
+    const meta = {
+      providerMessageId: input.providerMessageId,
+      providerThreadId: input.providerThreadId,
+      attemptId: input.attemptId,
+      pipelineId: input.pipelineId,
+      recipient: input.recipient,
+      inboxId: input.inboxId,
+      inboxEmail: input.inboxEmail,
+      source: "business_finder",
+    };
+    const writeReceipt = () => recordBusinessEvent({
+      userId: input.userId,
+      targetId,
+      eventType: "sent",
+      channel: "email",
+      meta,
+    });
+    try {
+      const first = await writeReceipt();
+      if (first.saved) return true;
+    } catch {
+      // The message was already accepted. Only the history write may be repeated.
+    }
+    try {
+      const second = await writeReceipt();
+      return second.saved;
+    } catch {
+      return false;
+    }
   } catch {
     return false;
   }
@@ -651,15 +655,19 @@ export async function POST(req: Request) {
     const sentDeliveries = deliveries.filter((item) => item.state === "sent");
     const nowIso = new Date().toISOString();
     if (sentDeliveries.length > 0) {
-      const supabase = getSupabaseAdmin();
-      await supabase
-        .from("user_connected_inboxes")
-        .update({ last_send_at: nowIso, last_error: null })
-        .eq("id", inbox.id);
-      await supabase
-        .from("user_connected_inbox_tokens")
-        .update({ last_used_at: nowIso, last_error: null })
-        .eq("id", tokenRow.id);
+      try {
+        const supabase = getSupabaseAdmin();
+        await supabase
+          .from("user_connected_inboxes")
+          .update({ last_send_at: nowIso, last_error: null })
+          .eq("id", inbox.id);
+        await supabase
+          .from("user_connected_inbox_tokens")
+          .update({ last_used_at: nowIso, last_error: null })
+          .eq("id", tokenRow.id);
+      } catch {
+        // A known Gmail receipt stays in the response when a later inbox stamp fails.
+      }
     }
 
     const allSent = sentDeliveries.length === recipients.length && deliveries.every((item) => item.finishSaved);

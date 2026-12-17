@@ -418,6 +418,659 @@ describe("mounted Business Finder", () => {
     root.unmount();
   });
 
+  function company(sourceId: string, name: string, email: string) {
+    return {
+      target: { source: "places", sourceId, name, city: "Stockholm", category: "Cafe" },
+      status: "WARM",
+      score: 70,
+      why: ["Local"],
+      contactStrategy: "safe_contact",
+      availability: "available",
+      email: { status: "FOUND", best: email, found: [email], guessed: [] },
+      contactMethods: { hasWebsite: true, hasPhone: false, hasEmail: true, hasContactUrl: false },
+    };
+  }
+
+  function trackedSend(email: string, extra: Json = {}): Json {
+    return {
+      ok: true,
+      sent: { to: email, providerMessageId: "gmail-view-1" },
+      deliveries: [{ state: "sent", to: email, providerMessageId: "gmail-view-1", finishSaved: true, historySaved: true }],
+      finishSaved: true,
+      historySaved: true,
+      ...extra,
+    };
+  }
+
+  function sendControl() {
+    const found = button("Send tracked message");
+    assert.ok(found);
+    return found as HTMLButtonElement;
+  }
+
+  async function replaceField(current: string, value: string) {
+    const field = [...document.querySelectorAll("input, textarea")].find((item) => (item as HTMLInputElement).value === current) as HTMLInputElement | HTMLTextAreaElement | undefined;
+    assert.ok(field, current);
+    const prototype = field instanceof window.HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(field, value);
+      field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+
+  it("closes the send button after a receipt, a block, or an unknown outcome", async () => {
+    const cases: Array<{
+      name: string;
+      text: RegExp;
+      claim?: boolean;
+      reply: (email: string) => { status?: number; body: Json };
+    }> = [
+      {
+        name: "receipt",
+        text: /Autoaffi saved it in your history/,
+        reply: (email) => ({ body: trackedSend(email) }),
+      },
+      {
+        name: "history",
+        text: /The history was not saved\. Do not send again/,
+        reply: (email) => ({
+          body: trackedSend(email, {
+            historySaved: false,
+            deliveries: [{ state: "sent", to: email, providerMessageId: "gmail-view-1", finishSaved: true, historySaved: false }],
+          }),
+        }),
+      },
+      {
+        name: "finish",
+        text: /The status needs to be checked\. Do not send again/,
+        reply: (email) => ({
+          body: trackedSend(email, {
+            finishSaved: false,
+            deliveries: [{ state: "sent", to: email, providerMessageId: "gmail-view-1", finishSaved: false, historySaved: true }],
+          }),
+        }),
+      },
+      {
+        name: "claim-block",
+        text: /Outreach to this company is blocked\. Nothing was sent/,
+        reply: () => ({ status: 409, body: { ok: false, error: "Target is suppressed and cannot be claimed" } }),
+        claim: true,
+      },
+      {
+        name: "send-block",
+        text: /Outreach to this company is blocked\. Nothing was sent/,
+        reply: () => ({ status: 403, body: { ok: false, error: "BUSINESS_SUPPRESSED", deliveries: [{ state: "BUSINESS_SUPPRESSED", to: "shop@example.com" }] } }),
+      },
+      {
+        name: "unknown",
+        text: /The outcome is unknown\. Do not send again/,
+        reply: () => ({ status: 409, body: { ok: false, error: "DELIVERY_UNCLEAR", deliveries: [{ state: "unclear", to: "shop@example.com" }] } }),
+      },
+    ];
+    for (const item of cases) {
+      let sends = 0;
+      let claims = 0;
+      const root = await openSend((url) => {
+        if (url.includes("/api/business/pipeline/claim")) {
+          claims += 1;
+          if ("claim" in item && item.claim) return item.reply("shop@example.com");
+        }
+        if (url.includes("/api/business/email/send")) {
+          sends += 1;
+          return item.reply("shop@example.com");
+        }
+        return null;
+      });
+      await click("Send tracked message");
+      await waitFor(() => {
+        assert.match(document.body.textContent || "", item.text, item.name);
+        assert.equal(sendControl().disabled, true, item.name);
+      });
+      const seenSends = sends;
+      const seenClaims = claims;
+      await click("Send tracked message");
+      assert.equal(sends, seenSends, item.name);
+      assert.equal(claims, seenClaims, item.name);
+      const text = document.body.textContent || "";
+      assert.equal(text.includes("Wait a moment before sending again"), false, item.name);
+      assert.equal(text.includes("Please try again"), false, item.name);
+      root.unmount();
+    }
+  });
+
+  it("keeps another company open and restores the closed company on reselection", async () => {
+    let sends = 0;
+    const sentTo: string[] = [];
+    handler = (url, init) => {
+      if (url.includes("/api/business/search")) {
+        return { body: { ok: true, results: [company("place-1", "North Shop", "shop@example.com"), company("place-2", "South Shop", "south@example.com")] } };
+      }
+      if (url.includes("/api/business/email/send")) {
+        sends += 1;
+        const payload = JSON.parse(String(init?.body || "{}")) as { to?: string };
+        const email = String(payload.to || "");
+        sentTo.push(email);
+        if (email === "shop@example.com") {
+          return { status: 409, body: { ok: false, error: "DELIVERY_UNRESOLVED" } };
+        }
+        return { body: trackedSend(email) };
+      }
+      return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+    };
+    const root = await mount(BusinessFinder);
+    await waitFor(() => assert.ok(button("Search")));
+    const search = [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Search") && item.textContent?.includes("companies"));
+    assert.ok(search);
+    await act(async () => {
+      search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(() => assert.ok(button("North Shop")));
+    await click("North Shop");
+    await waitFor(() => assert.equal(sendControl().disabled, false));
+    await click("Send tracked message");
+    await waitFor(() => {
+      assert.match(document.body.textContent || "", /The outcome is unknown\. Do not send again/);
+      assert.equal(sendControl().disabled, true);
+    });
+    assert.deepEqual(sentTo, ["shop@example.com"]);
+    await click("Send tracked message");
+    assert.equal(sends, 1);
+
+    await click("South Shop");
+    await waitFor(() => {
+      assert.equal(sendControl().disabled, false);
+      assert.equal((document.body.textContent || "").includes("Do not send again"), false);
+      assert.equal((document.body.textContent || "").includes("Wait a moment before sending again"), false);
+    });
+    await click("Send tracked message");
+    await waitFor(() => {
+      assert.match(document.body.textContent || "", /Autoaffi saved it in your history/);
+      assert.equal(sendControl().disabled, true);
+    });
+    assert.deepEqual(sentTo, ["shop@example.com", "south@example.com"]);
+
+    await click("North Shop");
+    await waitFor(() => {
+      assert.match(document.body.textContent || "", /The outcome is unknown\. Do not send again/);
+      assert.equal(sendControl().disabled, true);
+      assert.equal((document.body.textContent || "").includes("Wait a moment before sending again"), false);
+    });
+    await click("Send tracked message");
+    assert.equal(sends, 2);
+    assert.deepEqual(sentTo, ["shop@example.com", "south@example.com"]);
+    root.unmount();
+  });
+
+  it("leaves a subject validation error editable", async () => {
+    let sends = 0;
+    const root = await openSend((url) => {
+      if (url.includes("/api/business/email/send")) {
+        sends += 1;
+        return { body: trackedSend("shop@example.com") };
+      }
+      return null;
+    });
+    const subject = [...document.querySelectorAll("input")].find((item) => item.value.includes("North Shop")) as HTMLInputElement | undefined;
+    const message = document.querySelector("textarea") as HTMLTextAreaElement | null;
+    assert.ok(subject);
+    assert.ok(message);
+    const subjectText = subject.value;
+    await replaceField(subjectText, "   ");
+    await click("Send tracked message");
+    await waitFor(() => assert.match(document.body.textContent || "", /Please add a subject before sending/));
+    assert.equal(sendControl().disabled, false);
+    assert.equal(subject.disabled, false);
+    assert.equal(message.disabled, false);
+    assert.equal(sends, 0);
+    await replaceField("   ", "A real subject");
+    await click("Send tracked message");
+    await waitFor(() => {
+      assert.match(document.body.textContent || "", /Autoaffi saved it in your history/);
+      assert.equal(sendControl().disabled, true);
+    });
+    assert.equal(sends, 1);
+    root.unmount();
+  });
+
+  it("closes structured stop, reply, and network outcomes without another claim or send", async () => {
+    const cases = [
+      {
+        name: "stop",
+        text: /This company is stopped\. Do not send again/,
+        reply: () => ({ status: 403, body: { ok: false, error: "STOP_HAS_PRIORITY" } }),
+      },
+      {
+        name: "one-reply",
+        text: /already sent to this company\. Do not send again/,
+        reply: () => ({ status: 403, body: { ok: false, error: "ONE_REPLY_ALREADY_USED" } }),
+      },
+      {
+        name: "network",
+        text: /The outcome is unknown\. Do not send again/,
+        reply: () => {
+          throw new TypeError("Failed to fetch");
+        },
+      },
+      {
+        name: "server-exception",
+        text: /The outcome is unknown\. Do not send again/,
+        reply: () => ({ status: 500, body: { ok: false, error: "PIPELINE_LOOKUP_FAILED" } }),
+      },
+      {
+        name: "gateway",
+        text: /The outcome is unknown\. Do not send again/,
+        reply: () => ({ status: 502, body: { ok: false, error: "BAD_GATEWAY" } }),
+      },
+    ];
+    for (const item of cases) {
+      let sends = 0;
+      let claims = 0;
+      const root = await openSend((url) => {
+        if (url.includes("/api/business/pipeline/claim")) {
+          claims += 1;
+          return null;
+        }
+        if (url.includes("/api/business/email/send")) {
+          sends += 1;
+          return item.reply();
+        }
+        return null;
+      });
+      await click("Send tracked message");
+      await waitFor(() => {
+        assert.match(document.body.textContent || "", item.text, item.name);
+        assert.equal(sendControl().disabled, true, item.name);
+      });
+      const seenSends = sends;
+      const seenClaims = claims;
+      await click("Send tracked message");
+      assert.equal(sends, seenSends, item.name);
+      assert.equal(claims, seenClaims, item.name);
+      const text = document.body.textContent || "";
+      assert.equal(text.includes("Please try again"), false, item.name);
+      assert.equal(text.includes("Wait a moment before sending again"), false, item.name);
+      root.unmount();
+    }
+  });
+
+  async function searchTwoCompanies() {
+    await waitFor(() => assert.ok(button("Search")));
+    const search = [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Search") && item.textContent?.includes("companies"));
+    assert.ok(search);
+    await act(async () => {
+      search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(() => assert.ok(button("North Shop")));
+    await waitFor(() => assert.ok(button("South Shop")));
+  }
+
+  it("keeps company B clear while company A's send is still in flight", async () => {
+    const outcomes = [
+      {
+        name: "confirmation",
+        body: { status: 200, body: trackedSend("shop@example.com") },
+        text: /Autoaffi saved it in your history/,
+      },
+      {
+        name: "stop",
+        body: { status: 403, body: { ok: false, error: "STOP_HAS_PRIORITY" } },
+        text: /This company is stopped\. Do not send again/,
+      },
+    ];
+    for (const outcome of outcomes) {
+      let release: (value: { status?: number; body: Json }) => void = () => {};
+      const gate = new Promise<{ status?: number; body: Json }>((resolve) => {
+        release = resolve;
+      });
+      let sends = 0;
+      let claims = 0;
+      handler = (url) => {
+        if (url.includes("/api/business/search")) {
+          return { body: { ok: true, results: [company("place-1", "North Shop", "shop@example.com"), company("place-2", "South Shop", "south@example.com")] } };
+        }
+        if (url.includes("/api/business/pipeline/claim")) {
+          claims += 1;
+          return baseFetch(url) || { body: { ok: true } };
+        }
+        if (url.includes("/api/business/email/send")) {
+          sends += 1;
+          return gate;
+        }
+        return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+      };
+      const root = await mount(BusinessFinder);
+      await searchTwoCompanies();
+      await click("North Shop");
+      await waitFor(() => assert.equal(sendControl().disabled, false));
+      await click("Send tracked message");
+      await waitFor(() => {
+        assert.equal(sends, 1, outcome.name);
+        assert.match(document.body.textContent || "", /Processing/, outcome.name);
+      });
+      await click("South Shop");
+      await waitFor(() => {
+        const text = document.body.textContent || "";
+        assert.equal(text.includes("Processing"), false, outcome.name);
+        assert.equal(text.includes("Outreach logged"), false, outcome.name);
+        assert.equal(text.includes("Do not send again"), false, outcome.name);
+        assert.equal(text.includes("saved it in your history"), false, outcome.name);
+        assert.match(text, /Another send is still in progress/, outcome.name);
+        assert.equal(sendControl().disabled, true, outcome.name);
+      });
+      const seenSends = sends;
+      const seenClaims = claims;
+      await click("Send tracked message");
+      assert.equal(sends, seenSends, outcome.name);
+      assert.equal(claims, seenClaims, outcome.name);
+      await act(async () => {
+        release(outcome.body);
+      });
+      await waitFor(() => {
+        const text = document.body.textContent || "";
+        assert.equal(text.includes("Processing"), false, outcome.name);
+        assert.equal(text.includes("Outreach logged"), false, outcome.name);
+        assert.equal(text.includes("Do not send again"), false, outcome.name);
+        assert.equal(text.includes("saved it in your history"), false, outcome.name);
+        assert.equal(text.includes("Another send is still in progress"), false, outcome.name);
+        assert.equal(sendControl().disabled, false, outcome.name);
+      });
+      await click("Send tracked message");
+      await waitFor(() => assert.equal(sends, seenSends + 1, outcome.name));
+      await click("North Shop");
+      await waitFor(() => {
+        assert.match(document.body.textContent || "", outcome.text, outcome.name);
+        assert.equal(sendControl().disabled, true, outcome.name);
+      });
+      assert.equal(sends, seenSends + 1, outcome.name);
+      root.unmount();
+    }
+  });
+
+  function guidanceBody(cue: string): Json {
+    return {
+      ok: true,
+      mode: "live",
+      guidance: { found: true, summary: { personalizationPlaceholder: cue } },
+    };
+  }
+
+  function holdGuidance() {
+    const queue: Array<{ sourceId: string; release: (value: { status?: number; body: Json }) => void }> = [];
+    return {
+      queue,
+      take(url: string, init?: RequestInit) {
+        if (!url.includes("/api/business/outreach-guidance")) return null;
+        const payload = JSON.parse(String(init?.body || "{}")) as { sourceId?: string };
+        let release: (value: { status?: number; body: Json }) => void = () => {};
+        const promise = new Promise<{ status?: number; body: Json }>((resolve) => {
+          release = resolve;
+        });
+        queue.push({ sourceId: String(payload.sourceId || ""), release });
+        return promise;
+      },
+    };
+  }
+
+  async function setOwnEmail(checked: boolean) {
+    const input = [...document.querySelectorAll("input[type='checkbox']")].find((item) => item.parentElement?.textContent?.includes("I will write my own email")) as HTMLInputElement | undefined;
+    assert.ok(input);
+    if (input.checked !== checked) {
+      await act(async () => {
+        input.click();
+      });
+    }
+    assert.equal(input.checked, checked);
+  }
+
+  function subjectInput() {
+    const label = [...document.querySelectorAll("label")].find((item) => item.textContent?.trim() === "Subject");
+    const input = label?.parentElement?.querySelector("input") as HTMLInputElement | null;
+    assert.ok(input);
+    return input;
+  }
+
+  function fieldValue(current: string) {
+    const field = [...document.querySelectorAll("input, textarea")].find((item) => (item as HTMLInputElement).value === current) as HTMLInputElement | HTMLTextAreaElement | undefined;
+    assert.ok(field, current);
+    return field;
+  }
+
+  it("keeps the selected company's own draft when an older suggestion arrives", async () => {
+    const cases = [
+      {
+        name: "success",
+        reply: { status: 200, body: guidanceBody("the Company A oven") },
+        leaked: "Quick idea for someone on the Company A team",
+      },
+      {
+        name: "fallback",
+        reply: { status: 500, body: { ok: false, error: "GUIDANCE_FAILED" } },
+        leaked: "Quick idea for someone at Company A",
+      },
+    ];
+    for (const item of cases) {
+      const guidance = holdGuidance();
+      const sent: Json[] = [];
+      handler = (url, init) => {
+        const held = guidance.take(url, init);
+        if (held) return held;
+        if (url.includes("/api/business/search")) {
+          return {
+            body: {
+              ok: true,
+              results: [
+                company("company-a", "Company A", "ada@example.test"),
+                company("company-b", "Company B", "other@example.test"),
+              ],
+            },
+          };
+        }
+        if (url.includes("/api/business/email/send")) {
+          sent.push(JSON.parse(String(init?.body || "{}")) as Json);
+          const to = String((sent[sent.length - 1] as { to?: string }).to || "");
+          return { body: trackedSend(to) };
+        }
+        return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+      };
+      const root = await mount(BusinessFinder);
+      await waitFor(() => assert.ok(button("Search")));
+      const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+      assert.ok(search);
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => assert.ok(button("Company A")));
+      await waitFor(() => assert.ok(button("Company B")));
+      await click("Company A");
+      await waitFor(() => assert.equal(guidance.queue.length, 1, item.name));
+      await click("Company B");
+      await waitFor(() => assert.equal(guidance.queue.length, 2, item.name));
+      await act(async () => {
+        guidance.queue[1].release({ status: 200, body: guidanceBody("the Company B counter") });
+      });
+      await waitFor(() => assert.ok(fieldValue("Quick idea for someone on the Company B team")));
+      await setOwnEmail(true);
+      await replaceField("Quick idea for someone on the Company B team", "B owns this subject");
+      const body = document.querySelector("textarea") as HTMLTextAreaElement | null;
+      assert.ok(body);
+      await replaceField(body.value, "B owns this message.");
+      await act(async () => {
+        guidance.queue[0].release(item.reply);
+      });
+      await waitFor(() => {
+        assert.equal(fieldValue("B owns this subject").value, "B owns this subject", item.name);
+        assert.equal((document.querySelector("textarea") as HTMLTextAreaElement).value, "B owns this message.", item.name);
+        assert.equal((document.body.textContent || "").includes(item.leaked), false, item.name);
+      });
+      await click("Send tracked message");
+      await waitFor(() => assert.equal(sent.length, 1, item.name));
+      assert.equal(sent[0].to, "other@example.test", item.name);
+      assert.equal(sent[0].subject, "B owns this subject", item.name);
+      assert.equal(sent[0].text, "B owns this message.", item.name);
+      root.unmount();
+    }
+  });
+
+  it("keeps an own draft when the same company's suggestion arrives late", async () => {
+    const cases = [
+      { name: "success", reply: { status: 200, body: guidanceBody("the late oven") } },
+      { name: "fallback", reply: { status: 500, body: { ok: false, error: "GUIDANCE_FAILED" } } },
+    ];
+    for (const item of cases) {
+      const guidance = holdGuidance();
+      handler = (url, init) => guidance.take(url, init) || (url.includes("/api/business/search")
+        ? { body: { ok: true, results: [company("company-a", "Company A", "ada@example.test")] } }
+        : baseFetch(url) || { status: 404, body: { ok: false, error: url } });
+      const root = await mount(BusinessFinder);
+      await waitFor(() => assert.ok(button("Search")));
+      const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+      assert.ok(search);
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => assert.ok(button("Company A")));
+      await click("Company A");
+      await waitFor(() => assert.match(document.body.textContent || "", /Loading suggested angle/));
+      await setOwnEmail(true);
+      const subject = subjectInput();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      await act(async () => {
+        setter?.call(subject, "Own subject for Company A");
+        subject.dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
+      const area = document.querySelector("textarea") as HTMLTextAreaElement | null;
+      assert.ok(area);
+      const areaSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      await act(async () => {
+        areaSetter?.call(area, "Own message for Company A.");
+        area.dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        guidance.queue[0].release(item.reply);
+      });
+      await waitFor(() => {
+        assert.equal(subject.value, "Own subject for Company A", item.name);
+        assert.equal(area.value, "Own message for Company A.", item.name);
+        assert.equal((document.body.textContent || "").includes("Loading suggested angle"), false, item.name);
+      });
+      root.unmount();
+    }
+  });
+
+  it("applies only the latest suggestion when the first company response arrives last", async () => {
+    const guidance = holdGuidance();
+    handler = (url, init) => {
+      const held = guidance.take(url, init);
+      if (held) return held;
+      if (url.includes("/api/business/search")) {
+        return {
+          body: {
+            ok: true,
+            results: [
+              company("company-a", "Company A", "ada@example.test"),
+              company("company-b", "Company B", "other@example.test"),
+            ],
+          },
+        };
+      }
+      return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+    };
+    const root = await mount(BusinessFinder);
+    await waitFor(() => assert.ok(button("Search")));
+    const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+    assert.ok(search);
+    await act(async () => {
+      search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(() => assert.ok(button("Company A")));
+    await click("Company A");
+    await click("Company B");
+    await waitFor(() => assert.match(document.body.textContent || "", /Loading suggested angle/));
+    await click("Company A");
+    await waitFor(() => assert.equal(guidance.queue.length, 3));
+    await act(async () => {
+      guidance.queue[0].release({ status: 200, body: guidanceBody("STALE_A") });
+    });
+    await waitFor(() => assert.match(document.body.textContent || "", /Loading suggested angle/));
+    await act(async () => {
+      guidance.queue[2].release({ status: 200, body: guidanceBody("LATEST_A") });
+    });
+    await waitFor(() => assert.match((document.querySelector("textarea") as HTMLTextAreaElement).value, /LATEST_A/));
+    await act(async () => {
+      guidance.queue[1].release({ status: 500, body: { ok: false, error: "GUIDANCE_FAILED" } });
+    });
+    await waitFor(() => {
+      const text = (document.querySelector("textarea") as HTMLTextAreaElement).value;
+      assert.match(text, /LATEST_A/);
+      assert.equal(text.includes("STALE_A"), false);
+      assert.equal(text.includes("Company B"), false);
+      assert.equal((document.body.textContent || "").includes("Loading suggested angle"), false);
+      assert.equal(fieldValue("Quick idea for someone on the Company A team").value, "Quick idea for someone on the Company A team");
+    });
+    root.unmount();
+  });
+
+  it("drops a suggestion that returns after a new search or a reset", async () => {
+    const guidance = holdGuidance();
+    const results = {
+      body: {
+        ok: true,
+        results: [
+          company("place-1", "North Shop", "shop@example.com"),
+          company("place-2", "South Shop", "south@example.com"),
+        ],
+      },
+    };
+    handler = (url, init) => guidance.take(url, init)
+      || (url.includes("/api/business/search") ? results : baseFetch(url) || { status: 404, body: { ok: false, error: url } });
+    const root = await mount(BusinessFinder);
+    await searchTwoCompanies();
+    await click("South Shop");
+    await waitFor(() => assert.equal(guidance.queue.length, 1));
+    await act(async () => {
+      guidance.queue[0].release({ status: 200, body: guidanceBody("the south counter") });
+    });
+    await waitFor(() => assert.ok(button("Refresh search")));
+    await click("North Shop");
+    await waitFor(() => assert.equal(guidance.queue.length, 2));
+    await click("Refresh search");
+    const search = [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Search") && item.textContent?.includes("companies"));
+    assert.ok(search);
+    await act(async () => {
+      search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(() => assert.ok(button("South Shop")));
+    await click("South Shop");
+    await waitFor(() => assert.equal(guidance.queue.length, 3));
+    await act(async () => {
+      guidance.queue[1].release({ status: 200, body: guidanceBody("STALE_AFTER_RESET") });
+    });
+    await settle();
+    await settle();
+    const resetText = (document.querySelector("textarea") as HTMLTextAreaElement | null)?.value || "";
+    assert.equal(resetText.includes("STALE_AFTER_RESET"), false);
+    assert.match(document.body.textContent || "", /Loading suggested angle/);
+    await act(async () => {
+      search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+    await waitFor(() => assert.ok(button("South Shop")));
+    await click("South Shop");
+    await waitFor(() => assert.equal(guidance.queue.length, 4));
+    await act(async () => {
+      guidance.queue[2].release({ status: 200, body: guidanceBody("STALE_AFTER_SEARCH") });
+    });
+    await settle();
+    await settle();
+    const searchText = (document.querySelector("textarea") as HTMLTextAreaElement | null)?.value || "";
+    assert.equal(searchText.includes("STALE_AFTER_SEARCH"), false);
+    await act(async () => {
+      guidance.queue[3].release({ status: 200, body: guidanceBody("FRESH_SEARCH") });
+    });
+    await waitFor(() => assert.match((document.querySelector("textarea") as HTMLTextAreaElement).value, /FRESH_SEARCH/));
+    root.unmount();
+  });
+
   it("says the outcome is unknown when delivery is unclear", async () => {
     const root = await openSend((url) => url.includes("/api/business/email/send")
       ? { status: 409, body: { ok: false, error: "DELIVERY_UNCLEAR", deliveries: [{ state: "unclear", to: "shop@example.com" }] } }

@@ -57,6 +57,12 @@
 --   a late sent or reply must not set CLAIMED while that suppression is active
 --   business_event_write, business_suppress_apply, and business_claim_finish
 --   are review functions only. They are not created by this proposal.
+--   A cooldown must not replace a permanent suppression, including one written
+--   for stop, no, or bounce, and must keep that stop reason. A past or invalid
+--   cooldown end is rejected again after business_lock_target, so an end that
+--   passes while the lock is held cannot replace an active suppression. A
+--   future cooldown still applies when no permanent stop exists. contact_release_handoff rechecks the recipient
+--   stop, archive, binding, and permission after the business target lock.
 --   A later migration must lock business_targets and write the event,
 --   suppression, claim, and pipeline status in one transaction.
 --   revoke all on those tables and functions from public, anon, authenticated

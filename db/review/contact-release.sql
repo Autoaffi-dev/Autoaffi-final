@@ -20,8 +20,9 @@
 -- A stranded reservation stays reserved or unclear. Inspect
 -- contact_release_stranded. It has no recipient address. Do not call Gmail
 -- while the state is reserved, delivering, or unclear.
--- contact_release_handoff moves reserved to delivering only once, after it
--- rechecks the stop, archive, binding, and right. delivering is in progress
+-- contact_release_handoff moves reserved to delivering only once, after the
+-- business target lock is held and it has rechecked the stop, archive,
+-- binding, and right. delivering is in progress
 -- and contact_release_resolve_stranded cannot change it.
 -- contact_release_resolve_stranded can record sent or stopped for reserved or
 -- unclear after the outcome is known elsewhere. It cannot set the row back to
@@ -681,6 +682,33 @@ begin
         and state = 'reserved';
       return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'TARGET_NOT_CONFIRMED');
     end;
+    if public.contact_release_stop_active(actor, existing_recipient, source_record, reserved_kind) then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'STOP_HAS_PRIORITY');
+    end if;
+    if exists (
+      select 1
+      from public.contact_manager_items as items
+      where items.user_id = actor
+        and items.source_type = reserved_kind
+        and items.source_record_id = source_record
+        and items.is_archived is true
+    ) then
+      update public.contact_send_reservations
+        set state = 'stopped', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'CONTACT_ARCHIVED');
+    end if;
     select bindings.recipient_identity into binding
     from public.contact_address_bindings as bindings
     where bindings.user_id = actor
@@ -697,6 +725,27 @@ begin
         and right_key = payload->>'right_key'
         and state = 'reserved';
       return jsonb_build_object('ok', false, 'proceed', false, 'reason', 'ADDRESS_NOT_CONFIRMED');
+    end if;
+    if not exists (
+      select 1
+      from public.contact_permitted_actions as permissions
+      where permissions.user_id = actor
+        and permissions.channel = 'email'
+        and permissions.recipient_identity = existing_recipient
+        and permissions.action = 'first_outreach'
+    ) then
+      update public.contact_send_reservations
+        set state = 'unclear', updated_at = now()
+      where user_id = actor
+        and channel = 'email'
+        and action = chosen_action
+        and right_key = payload->>'right_key'
+        and state = 'reserved';
+      return jsonb_build_object(
+        'ok', false, 'proceed', false,
+        'reason', 'PRODUCT_RULE_MISSING',
+        'rule', 'FIRST_OUTREACH_PERMISSION'
+      );
     end if;
     block_reason := public.contact_release_business_block(actor, source_record);
     if block_reason is not null then
@@ -1305,12 +1354,34 @@ begin
   if p_type = 'cooldown' and p_until is null then
     raise exception 'COOLDOWN_UNTIL_REQUIRED';
   end if;
+  if p_type = 'cooldown' and p_until = 'infinity'::timestamptz then
+    raise exception 'COOLDOWN_UNTIL_INVALID';
+  end if;
+  if p_type = 'cooldown' and p_until <= clock_timestamp() then
+    raise exception 'COOLDOWN_UNTIL_PAST';
+  end if;
   perform public.business_lock_target(p_target);
+  if p_type = 'cooldown' and p_until <= clock_timestamp() then
+    raise exception 'COOLDOWN_UNTIL_PAST';
+  end if;
   if not exists (
     select 1 from public.business_pipeline
     where user_id = p_owner and target_id = p_target
   ) then
     raise exception 'TARGET_NOT_CONFIRMED';
+  end if;
+  if p_type = 'cooldown' and exists (
+    select 1
+    from public.business_suppressions
+    where target_id = p_target
+      and suppressed_until is null
+  ) then
+    delete from public.business_claims where target_id = p_target;
+    update public.business_pipeline
+      set status = 'SUPPRESSED',
+          updated_at = clock_timestamp()
+    where target_id = p_target;
+    return jsonb_build_object('ok', false, 'error', 'PERMANENT_STOP_KEPT', 'status', 'SUPPRESSED');
   end if;
   next_status := case when p_type = 'hard' then 'SUPPRESSED' else 'COOLDOWN' end;
   delete from public.business_suppressions where target_id = p_target;
