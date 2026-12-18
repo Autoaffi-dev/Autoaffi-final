@@ -1364,10 +1364,14 @@ export default function BusinessFinderPage() {
 
   async function runSearch() {
     retireGuidanceRequests();
+    const retiredGuidance = guidanceRequestRef.current;
     setSearchLoading(true);
     setSendSuccess(false);
     setSendMessage(null);
     setSearchMessage(null);
+    const releaseRetiredGuidance = () => {
+      if (guidanceRequestRef.current === retiredGuidance) setGuidanceLoading(false);
+    };
 
     try {
       const effectiveKeyword =
@@ -1399,6 +1403,7 @@ export default function BusinessFinderPage() {
       if (!res.ok || !data?.ok) {
         setResults([]);
         setSearchMessage(data?.error || "Search failed.");
+        releaseRetiredGuidance();
         return;
       }
 
@@ -1418,6 +1423,7 @@ export default function BusinessFinderPage() {
     } catch {
       setResults([]);
       setSearchMessage("Search failed. Please try again.");
+      releaseRetiredGuidance();
     } finally {
       setSearchLoading(false);
     }

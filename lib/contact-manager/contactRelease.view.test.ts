@@ -1071,6 +1071,171 @@ describe("mounted Business Finder", () => {
     root.unmount();
   });
 
+  it("ends suggestion loading when a new search fails", async () => {
+    const failures = [
+      { name: "http", reply: () => ({ status: 500, body: { ok: false, error: "SEARCH_FAILED" } }) },
+      { name: "network", reply: () => { throw new TypeError("Failed to fetch"); } },
+    ];
+    for (const item of failures) {
+      const guidance = holdGuidance();
+      let searches = 0;
+      handler = (url, init) => {
+        const held = guidance.take(url, init);
+        if (held) return held;
+        if (url.includes("/api/business/search")) {
+          searches += 1;
+          if (searches === 1) {
+            return { body: { ok: true, results: [company("place-1", "North Shop", "shop@example.com"), company("place-2", "South Shop", "south@example.com")] } };
+          }
+          return item.reply();
+        }
+        return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+      };
+      const root = await mount(BusinessFinder);
+      await searchTwoCompanies();
+      await click("North Shop");
+      await waitFor(() => {
+        assert.equal(guidance.queue.length, 1, item.name);
+        assert.match(document.body.textContent || "", /Loading suggested angle/, item.name);
+        assert.equal(subjectInput().disabled, true, item.name);
+      });
+      const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+      assert.ok(search, item.name);
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => {
+        assert.equal((document.body.textContent || "").includes("Loading suggested angle"), false, item.name);
+        assert.equal(subjectInput().disabled, false, item.name);
+        assert.equal((document.querySelector("textarea") as HTMLTextAreaElement).disabled, false, item.name);
+      });
+      await act(async () => {
+        guidance.queue[0].release({ status: 200, body: guidanceBody("STALE_AFTER_FAILED_SEARCH") });
+      });
+      await settle();
+      await settle();
+      const values = [...document.querySelectorAll("input, textarea")].map((entry) => (entry as HTMLInputElement).value);
+      assert.equal(values.some((value) => value.includes("STALE_AFTER_FAILED_SEARCH")), false, item.name);
+      assert.equal(subjectInput().disabled, false, item.name);
+      root.unmount();
+    }
+  });
+
+  it("keeps an own draft when a search fails while its suggestion is still loading", async () => {
+    const failures = [
+      { name: "http", reply: () => ({ status: 500, body: { ok: false, error: "SEARCH_FAILED" } }) },
+      { name: "network", reply: () => { throw new TypeError("Failed to fetch"); } },
+    ];
+    for (const item of failures) {
+      const guidance = holdGuidance();
+      let searches = 0;
+      handler = (url, init) => {
+        const held = guidance.take(url, init);
+        if (held) return held;
+        if (url.includes("/api/business/search")) {
+          searches += 1;
+          if (searches === 1) return { body: { ok: true, results: [company("place-1", "North Shop", "shop@example.com")] } };
+          return item.reply();
+        }
+        return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+      };
+      const root = await mount(BusinessFinder);
+      await waitFor(() => assert.ok(button("Search")));
+      const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+      assert.ok(search);
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => assert.ok(button("North Shop")));
+      await click("North Shop");
+      await waitFor(() => assert.match(document.body.textContent || "", /Loading suggested angle/));
+      await setOwnEmail(true);
+      await replaceField(subjectInput().value, "Own subject during search");
+      const area = document.querySelector("textarea") as HTMLTextAreaElement;
+      await replaceField(area.value, "Own message during search.");
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => assert.equal((document.body.textContent || "").includes("Loading suggested angle"), false, item.name));
+      await act(async () => {
+        guidance.queue[0].release({ status: 500, body: { ok: false, error: "GUIDANCE_FAILED" } });
+      });
+      await settle();
+      await settle();
+      assert.equal(subjectInput().value, "Own subject during search", item.name);
+      assert.equal((document.querySelector("textarea") as HTMLTextAreaElement).value, "Own message during search.", item.name);
+      assert.equal(subjectInput().disabled, false, item.name);
+      root.unmount();
+    }
+  });
+
+  it("lets a newer suggestion continue when an older one and a failed search finish later", async () => {
+    const failures = [
+      { name: "http", reply: { status: 500, body: { ok: false, error: "SEARCH_FAILED" } } },
+      { name: "network", reply: null },
+    ];
+    for (const item of failures) {
+      const guidance = holdGuidance();
+      let searches = 0;
+      let releaseSearch: (value: { status?: number; body: Json }) => void = () => {};
+      let rejectSearch: (error: unknown) => void = () => {};
+      handler = (url, init) => {
+        const held = guidance.take(url, init);
+        if (held) return held;
+        if (url.includes("/api/business/search")) {
+          searches += 1;
+          if (searches === 1) {
+            return { body: { ok: true, results: [company("place-1", "North Shop", "shop@example.com"), company("place-2", "South Shop", "south@example.com")] } };
+          }
+          return new Promise<{ status?: number; body: Json }>((resolve, reject) => {
+            releaseSearch = resolve;
+            rejectSearch = reject;
+          });
+        }
+        return baseFetch(url) || { status: 404, body: { ok: false, error: url } };
+      };
+      const root = await mount(BusinessFinder);
+      await searchTwoCompanies();
+      await click("North Shop");
+      await waitFor(() => assert.equal(guidance.queue.length, 1, item.name));
+      const search = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.includes("Search") && entry.textContent?.includes("companies"));
+      assert.ok(search);
+      await act(async () => {
+        search.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => assert.match(document.body.textContent || "", /Searching/, item.name));
+      await click("South Shop");
+      await waitFor(() => {
+        assert.equal(guidance.queue.length, 2, item.name);
+        assert.match(document.body.textContent || "", /Loading suggested angle/, item.name);
+      });
+      await act(async () => {
+        guidance.queue[0].release({ status: 200, body: guidanceBody("STALE_NORTH") });
+      });
+      await settle();
+      await settle();
+      assert.match(document.body.textContent || "", /Loading suggested angle/, item.name);
+      assert.equal(((document.querySelector("textarea") as HTMLTextAreaElement | null)?.value || "").includes("STALE_NORTH"), false, item.name);
+      await act(async () => {
+        if (item.reply) releaseSearch(item.reply);
+        else rejectSearch(new TypeError("Failed to fetch"));
+      });
+      await settle();
+      await settle();
+      assert.match(document.body.textContent || "", /Loading suggested angle/, item.name);
+      assert.equal(subjectInput().value.includes("North Shop"), false, item.name);
+      await act(async () => {
+        guidance.queue[1].release({ status: 200, body: guidanceBody("FRESH_SOUTH") });
+      });
+      await waitFor(() => {
+        assert.equal((document.body.textContent || "").includes("Loading suggested angle"), false, item.name);
+        assert.match((document.querySelector("textarea") as HTMLTextAreaElement).value, /FRESH_SOUTH/, item.name);
+        assert.equal(subjectInput().disabled, false, item.name);
+      });
+      root.unmount();
+    }
+  });
+
   it("says the outcome is unknown when delivery is unclear", async () => {
     const root = await openSend((url) => url.includes("/api/business/email/send")
       ? { status: 409, body: { ok: false, error: "DELIVERY_UNCLEAR", deliveries: [{ state: "unclear", to: "shop@example.com" }] } }
