@@ -1,4 +1,4 @@
-import { ContactStrategy, LeadStatus, NormalizedBusinessTarget } from "./types";
+import type { ContactStrategy, LeadStatus, NormalizedBusinessTarget } from "./types";
 
 export function recommendContactStrategy(
   target: NormalizedBusinessTarget,

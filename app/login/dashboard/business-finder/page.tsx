@@ -729,7 +729,10 @@ function deliveryFromCode(code: unknown): TrackedDelivery | null {
   return null;
 }
 
-function deliveryFromClaim(claimData: { error?: unknown; details?: unknown } | null): TrackedDelivery {
+function deliveryFromClaim(claimData: { error?: unknown; details?: unknown; scoreSaved?: unknown; saved?: { claim?: unknown } } | null): TrackedDelivery {
+  if (claimData?.saved?.claim === true && claimData.scoreSaved === false) {
+    return trackedDelivery(true, "The company was reserved. The score could not be saved. No email was sent.");
+  }
   if (claimData?.error === "Target is suppressed and cannot be claimed") {
     return trackedDelivery(true, "Outreach to this company is blocked. Nothing was sent.");
   }

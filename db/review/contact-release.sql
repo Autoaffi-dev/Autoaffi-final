@@ -13,10 +13,12 @@
 -- contact_manager_items rows are not deleted, including duplicates. The stop
 -- scan reads every row for that owner and recipient.
 --
--- Rollback of the send right, without losing stops:
+-- Rollback of this empty-database script only:
 --   drop the send, request, binding, and permission tables and their functions;
 --   keep contact_recipient_stops;
 --   keep contact_manager_items.do_not_contact, status, and do_not_contact_reason.
+-- The production review draft does not drop any of the five new tables.
+-- See db/review/contact-release-production-draft.sql.
 -- A stranded reservation stays reserved or unclear. Inspect
 -- contact_release_stranded. It has no recipient address. Do not call Gmail
 -- while the state is reserved, delivering, or unclear.
@@ -1347,6 +1349,7 @@ set search_path = pg_catalog, public
 as $$
 declare
   next_status text;
+  removed integer := 0;
 begin
   if p_owner is null or p_type not in ('hard', 'cooldown') then
     raise exception 'INVALID_SUPPRESSION';
@@ -1394,11 +1397,21 @@ begin
     case when p_type = 'hard' then null else p_until end
   );
   delete from public.business_claims where target_id = p_target;
+  get diagnostics removed = row_count;
   update public.business_pipeline
     set status = next_status,
         updated_at = clock_timestamp()
   where target_id = p_target;
-  return jsonb_build_object('ok', true, 'status', next_status);
+  return jsonb_build_object(
+    'ok', true,
+    'status', next_status,
+    'type', p_type,
+    'reason', nullif(btrim(coalesce(p_reason, '')), ''),
+    'suppressedAt', clock_timestamp(),
+    'suppressedUntil', case when p_type = 'hard' then null else p_until end,
+    'claimRemoved', removed > 0,
+    'requestedReason', nullif(btrim(coalesce(p_reason, '')), '')
+  );
 end;
 $$;
 

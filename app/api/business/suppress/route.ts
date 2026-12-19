@@ -116,7 +116,18 @@ export async function POST(req: Request) {
       p_reason: reason,
       p_until: type === "cooldown" ? suppressedUntil : null,
     });
-    const appliedRow = applied as { ok?: boolean; status?: string; error?: string } | null;
+    const appliedRow = applied as {
+      ok?: boolean;
+      status?: string;
+      error?: string;
+      preserved?: boolean;
+      type?: string;
+      reason?: string | null;
+      suppressedAt?: string | null;
+      suppressedUntil?: string | null;
+      claimRemoved?: boolean;
+      requestedReason?: string | null;
+    } | null;
     if (appliedRow?.error === "PERMANENT_STOP_KEPT") {
       return NextResponse.json(
         { ok: false, error: "PERMANENT_STOP_KEPT", pipelineStatus: "SUPPRESSED" },
@@ -133,20 +144,25 @@ export async function POST(req: Request) {
         { status: 500 }
       );
     }
-    const nextPipelineStatus = appliedRow.status === "COOLDOWN" ? "COOLDOWN" : "SUPPRESSED";
+    const claimRemoved = typeof appliedRow.claimRemoved === "boolean" ? appliedRow.claimRemoved : null;
+    const storedType = appliedRow.type === undefined ? null : appliedRow.type;
+    const storedReason = appliedRow.reason === undefined ? null : appliedRow.reason;
+    const pipelineStatus = appliedRow.status === undefined ? null : appliedRow.status;
 
     return NextResponse.json({
-      ok: true,
+      ok: claimRemoved !== null && storedType !== null && pipelineStatus !== null,
       mode: "live",
+      preserved: appliedRow.preserved === true,
       suppression: {
         targetId,
-        type,
-        reason: reason ?? null,
-        suppressedAt: nowIso,
-        suppressedUntil: type === "cooldown" ? suppressedUntil : null,
+        type: storedType,
+        reason: storedReason,
+        suppressedAt: appliedRow.suppressedAt === undefined ? null : appliedRow.suppressedAt,
+        suppressedUntil: appliedRow.suppressedUntil === undefined ? null : appliedRow.suppressedUntil,
+        requestedReason: appliedRow.requestedReason === undefined ? null : appliedRow.requestedReason,
       },
-      claimRemoved: true,
-      pipelineStatus: nextPipelineStatus,
+      claimRemoved,
+      pipelineStatus,
       target: {
         id: targetRow.id,
         name: targetRow.name,

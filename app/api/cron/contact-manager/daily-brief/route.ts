@@ -123,7 +123,7 @@ export async function GET(req: Request) {
         no_answer_lead_ids: brief.noAnswerLeadIds,
         successful_lead_ids: brief.successfulLeadIds,
         plan_items: brief.planItems,
-        message_suggestions: brief.messageSuggestions,
+        message_suggestions: brief.messageSuggestions ?? {},
         meta: brief.meta,
         updated_at: new Date().toISOString(),
       };

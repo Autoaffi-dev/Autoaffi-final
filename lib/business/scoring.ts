@@ -1,4 +1,4 @@
-import { NormalizedBusinessTarget, ScoreResult } from "./types";
+import type { NormalizedBusinessTarget, ScoreResult } from "./types";
 
 const clampWhy = (why: string[]) => why.filter(Boolean).slice(0, 3);
 

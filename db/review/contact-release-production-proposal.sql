@@ -14,26 +14,14 @@
 --
 -- A stop is per owner, channel, and normalized recipient, and also follows a
 -- stopped contact row when its source id later receives a server binding.
--- A consumed send stays on contact_send_reservations. Rollback drops the
--- suggestion and address objects and keeps contact_recipient_stops plus every
--- reservation in sent, delivering, unclear, or stopped.
---
--- Rollback that keeps stops and consumed rights:
---   drop function public.contact_release_verified_count(jsonb);
---   drop function public.contact_release_forget_request(jsonb);
---   drop function public.contact_release_confirmed_recipient(jsonb);
---   drop function public.contact_release_record_request(jsonb);
---   drop function public.contact_release_decide(jsonb, boolean);
---   drop function public.contact_release_claim_batch(jsonb);
---   drop function public.contact_release_handoff(jsonb);
---   drop function public.contact_release_finish(jsonb);
---   drop view public.contact_release_stranded;
---   drop table public.contact_verified_requests;
---   drop table public.contact_address_bindings;
---   drop table public.contact_permitted_actions;
---   keep public.contact_recipient_stops;
---   keep public.contact_send_reservations;
---   keep contact_manager_items.do_not_contact, status, and do_not_contact_reason.
+-- A consumed send stays on contact_send_reservations. App rollback does not
+-- drop any of the five new tables, the functions, the views, or the two
+-- unique receipt indexes. Requests, bindings, decisions, stops, attempts,
+-- and receipts stay. Removing those objects needs a separate decision.
+-- Rollback to the unchanged send routes in fc612429 is blocked. Those routes
+-- call Gmail before they read a company suppression or a 1C reservation.
+-- Send traffic has to stay on a handler that asks the release functions first.
+-- See db/review/contact-release-production-draft.sql.
 
 -- The function bodies belong in a reviewed migration copied from
 -- db/review/contact-release.sql after the empty-database script has been

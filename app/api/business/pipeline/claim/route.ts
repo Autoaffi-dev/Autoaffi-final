@@ -42,6 +42,24 @@ type ClaimBody = {
   sizeHint?: "SMALL" | "MID" | "LARGE" | null;
 };
 
+function storedKind(
+  row: { score?: number | null; why?: unknown; scoreIsSqlNull?: boolean; whyIsSqlNull?: boolean; whyIsJsonNull?: boolean } | null,
+  field: "score" | "why"
+): "sql-null" | "json-null" | "value" | "unread" {
+  if (!row) return "unread";
+  if (field === "score") {
+    if (row.scoreIsSqlNull === true) return "sql-null";
+    if (row.scoreIsSqlNull === false) return "value";
+    if (!("score" in row)) return "unread";
+    return row.score == null ? "sql-null" : "value";
+  }
+  if (row.whyIsSqlNull === true) return "sql-null";
+  if (row.whyIsJsonNull === true) return "json-null";
+  if (row.whyIsSqlNull === false && row.whyIsJsonNull === false) return "value";
+  if (!("why" in row)) return "unread";
+  return row.why == null ? "sql-null" : "value";
+}
+
 function getAdminClient() {
   const url =
     process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
@@ -266,6 +284,7 @@ export async function POST(req: Request) {
     const { data: claimWrite, error: claimWriteError } = await supabase.rpc("business_claim_finish", {
       p_owner: userId,
       p_target: targetId,
+      p_strategy: finalContactStrategy,
     });
     const claimRow = claimWrite as { ok?: boolean; error?: string; claimMode?: string } | null;
     if (claimWriteError || !claimRow || claimRow.ok !== true) {
@@ -299,11 +318,42 @@ export async function POST(req: Request) {
       .eq("user_id", userId)
       .eq("target_id", targetId);
     if (scoreError) {
+      const { data: stored, error: readError } = await supabase.rpc("business_claim_read", {
+        p_owner: userId,
+        p_target: targetId,
+      });
+      const storedRow = !readError && stored && typeof stored === "object" ? stored as {
+        found?: boolean;
+        status?: string | null;
+        score?: number | null;
+        why?: unknown;
+        contactStrategy?: string | null;
+        scoreIsSqlNull?: boolean;
+        whyIsSqlNull?: boolean;
+        whyIsJsonNull?: boolean;
+      } : null;
+      const read = storedRow?.found === true ? storedRow : null;
+      const scoreKind = storedKind(read, "score");
+      const whyKind = storedKind(read, "why");
       return NextResponse.json(
         {
           ok: false,
           error: "Failed to update pipeline row",
           details: scoreError.message,
+          scoreSaved: false,
+          saved: {
+            claim: true,
+            targetId,
+            claimMode,
+            rpcStatus: "CLAIMED",
+            statusKind: read && "status" in read ? "value" : "unread",
+            ...(read && "status" in read ? { status: read.status ?? null } : {}),
+            ...(read && "contactStrategy" in read ? { contactStrategy: read.contactStrategy ?? null } : {}),
+            ...(read && scoreKind !== "unread" ? { score: read.score ?? null } : {}),
+            ...(read && whyKind !== "unread" ? { why: read.why ?? null } : {}),
+            scoreKind,
+            whyKind,
+          },
         },
         { status: 500 }
       );

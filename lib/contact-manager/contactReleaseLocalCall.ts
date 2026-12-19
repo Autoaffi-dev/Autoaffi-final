@@ -51,7 +51,7 @@ export async function callLocalBusiness(
   functionName: string,
   args: Record<string, unknown>
 ): Promise<unknown> {
-  const allowed = new Set(["business_event_write", "business_suppress_apply", "business_claim_finish"]);
+  const allowed = new Set(["business_event_write", "business_suppress_apply", "business_claim_finish", "business_claim_read"]);
   if (!allowed.has(functionName)) throw new Error("CONTACT_RELEASE_SQL_FAILED");
   const target = localContactReleaseTarget();
   if (!target) throw new Error("CONTACT_RELEASE_SQL_FAILED");
@@ -60,11 +60,20 @@ export async function callLocalBusiness(
     return `'${String(value).replace(/'/g, "''")}'`;
   };
   let statement = "";
+  const targetSql = uuidLiteral(args.p_target) ?? textArg(args.p_target);
   if (functionName === "business_event_write") {
     const meta = dollarQuote(JSON.stringify(args.p_meta ?? {}));
-    statement = `select public.business_event_write(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)}, ${textArg(args.p_kind)}, ${args.p_channel == null ? "null" : textArg(args.p_channel)}, ${meta}::jsonb);`;
+    statement = `select public.business_event_write(${textArg(args.p_owner)}::uuid, ${targetSql}, ${textArg(args.p_kind)}, ${args.p_channel == null ? "null" : textArg(args.p_channel)}, ${meta}::jsonb);`;
   } else if (functionName === "business_suppress_apply") {
-    statement = `select public.business_suppress_apply(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)}, ${textArg(args.p_type)}, ${args.p_reason == null ? "null" : textArg(args.p_reason)}, ${args.p_until == null ? "null" : `${textArg(args.p_until)}::timestamptz`});`;
+    statement = `select public.business_suppress_apply(${textArg(args.p_owner)}::uuid, ${targetSql}, ${textArg(args.p_type)}, ${args.p_reason == null ? "null" : textArg(args.p_reason)}, ${args.p_until == null ? "null" : `${textArg(args.p_until)}::timestamptz`});`;
+  } else if (functionName === "business_claim_read") {
+    const readTarget = uuidLiteral(args.p_target);
+    if (!readTarget) throw new Error("CONTACT_RELEASE_SQL_FAILED");
+    statement = `select public.business_claim_read(${textArg(args.p_owner)}::uuid, ${readTarget});`;
+  } else if (args.p_strategy !== undefined) {
+    const strategyTarget = uuidLiteral(args.p_target);
+    if (!strategyTarget) throw new Error("CONTACT_RELEASE_SQL_FAILED");
+    statement = `select public.business_claim_finish(${textArg(args.p_owner)}::uuid, ${strategyTarget}, ${textArg(args.p_strategy)});`;
   } else {
     statement = `select public.business_claim_finish(${textArg(args.p_owner)}::uuid, ${textArg(args.p_target)});`;
   }
@@ -123,6 +132,12 @@ function runPsql(target: { host: string; port: string }, statement: string): Pro
       resolve(stdout.trim());
     });
   });
+}
+
+function uuidLiteral(value: unknown): string | null {
+  const text = String(value ?? "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) return null;
+  return `'${text}'::uuid`;
 }
 
 function dollarQuote(value: string): string {

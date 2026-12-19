@@ -402,6 +402,44 @@ describe("mounted Business Finder", () => {
     root.unmount();
   });
 
+  it("says the company was reserved when the score was not saved", async () => {
+    let claims = 0;
+    let sends = 0;
+    const root = await openSend((url) => {
+      if (url.includes("/api/business/pipeline/claim")) {
+        claims += 1;
+        return {
+          status: 500,
+          body: {
+            ok: false,
+            error: "Failed to update pipeline row",
+            details: "SIMULATED_SCORE_WRITE_FAILURE",
+            scoreSaved: false,
+            saved: { claim: true, scoreSaved: false },
+          },
+        };
+      }
+      if (url.includes("/api/business/email/send")) {
+        sends += 1;
+        return { body: sentBody({}) };
+      }
+      return null;
+    });
+    try {
+      await click("Send tracked message");
+      await waitFor(() => {
+        assert.match(document.body.textContent || "", /The company was reserved\. The score could not be saved\. No email was sent\./);
+        assert.equal((document.body.textContent || "").includes("SIMULATED_SCORE_WRITE_FAILURE"), false);
+        assert.equal(sendControl().disabled, true);
+      });
+      await click("Send tracked message");
+      assert.equal(claims, 1);
+      assert.equal(sends, 0);
+    } finally {
+      root.unmount();
+    }
+  });
+
   it("says nothing was sent when the claim is blocked", async () => {
     const root = await openSend((url) => {
       if (url.includes("/api/business/pipeline/claim")) return { status: 409, body: { ok: false, error: "Target is suppressed and cannot be claimed" } };
