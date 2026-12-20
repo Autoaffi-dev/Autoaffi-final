@@ -1,5 +1,4 @@
 import { getSupabaseAdmin } from "@/lib/supabase/server";
-import { hasAnyReply } from "../db/eventsRepo";
 
 type CooldownRunResultItem = {
   targetId: string;
@@ -47,7 +46,6 @@ export async function runCooldownMaintenance(input?: {
 
   const inactiveBeforeIso = daysAgoIso(inactiveDays);
   const suppressedUntilIso = addDaysIso(cooldownDays);
-  const nowIso = new Date().toISOString();
 
   // 1) Find old claims that look inactive
   const { data: claimRows, error: claimsError } = await supabase
@@ -84,115 +82,25 @@ export async function runCooldownMaintenance(input?: {
       continue;
     }
 
-    // 2) Skip if there is any reply
-    const replied = await hasAnyReply(targetId);
-    if (replied) {
-      result.skipped += 1;
-      result.items.push({
-        targetId,
-        userId,
-        action: "skipped",
-        reason: "has_reply",
-      });
-      continue;
-    }
-
-    // 3) Skip if already won
-    const { data: winRows, error: winsError } = await supabase
-      .from("business_wins")
-      .select("target_id")
-      .eq("target_id", targetId)
-      .limit(1);
-
-    if (winsError) {
-      throw new Error(`Failed to check wins: ${winsError.message}`);
-    }
-
-    if ((winRows?.length ?? 0) > 0) {
-      result.skipped += 1;
-      result.items.push({
-        targetId,
-        userId,
-        action: "skipped",
-        reason: "already_won",
-      });
-      continue;
-    }
-
-    // 4) Skip if there is active hard suppression or active cooldown already
-    const { data: suppressionRows, error: suppressionError } = await supabase
-      .from("business_suppressions")
-      .select("type, suppressed_until")
-      .eq("target_id", targetId);
-
-    if (suppressionError) {
-      throw new Error(`Failed to check suppressions: ${suppressionError.message}`);
-    }
-
-    const hasActiveSuppression = (suppressionRows ?? []).some((row: any) => {
-      if (!row?.suppressed_until) return true; // hard/permanent
-      return new Date(row.suppressed_until).getTime() > Date.now();
+    // The scan is only a candidate list. The database rechecks inactivity,
+    // owner, reply, win and suppression under the target and claim locks.
+    const { data, error } = await supabase.rpc("business_cooldown_if_idle", {
+      p_target: targetId,
+      p_owner: userId,
+      p_activity: claim.last_activity_at,
+      p_cutoff: inactiveBeforeIso,
+      p_until: suppressedUntilIso,
     });
-
-    if (hasActiveSuppression) {
-      result.skipped += 1;
-      result.items.push({
-        targetId,
-        userId,
-        action: "skipped",
-        reason: "already_suppressed",
-      });
-      continue;
+    if (error || data?.ok !== true || typeof data.applied !== "boolean" ||
+        typeof data.reason !== "string" || (data.applied && data.reason !== "inactive_no_reply")) {
+      throw new Error("Cooldown could not be confirmed.");
     }
-
-    // 5) Apply cooldown suppression
-    const { error: insertSuppressionError } = await supabase
-      .from("business_suppressions")
-      .insert({
-        target_id: targetId,
-        type: "cooldown",
-        reason: "no_reply_45d",
-        suppressed_at: nowIso,
-        suppressed_until: suppressedUntilIso,
-      });
-
-    if (insertSuppressionError) {
-      throw new Error(
-        `Failed to insert cooldown suppression: ${insertSuppressionError.message}`
-      );
-    }
-
-    // 6) Remove claim
-    const { error: deleteClaimError } = await supabase
-      .from("business_claims")
-      .delete()
-      .eq("target_id", targetId)
-      .eq("claimed_by", userId);
-
-    if (deleteClaimError) {
-      throw new Error(`Failed to delete claim: ${deleteClaimError.message}`);
-    }
-
-    // 7) Update pipeline row for that user + target
-    const { error: updatePipelineError } = await supabase
-      .from("business_pipeline")
-      .update({
-        status: "COOLDOWN",
-        updated_at: nowIso,
-      })
-      .eq("user_id", userId)
-      .eq("target_id", targetId);
-
-    if (updatePipelineError) {
-      throw new Error(`Failed to update pipeline: ${updatePipelineError.message}`);
-    }
-
-    result.applied += 1;
+    if (data.applied) result.applied += 1;
     result.items.push({
       targetId,
       userId,
-      action: "cooldown_applied",
-      reason: "inactive_no_reply",
+      action: data.applied ? "cooldown_applied" : "skipped",
+      reason: data.reason,
     });
   }
 

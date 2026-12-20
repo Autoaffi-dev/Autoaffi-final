@@ -76,6 +76,7 @@ registerHooks({
           return {
             from(table) { return builder(table); },
             async rpc(name, args) {
+              if (name === "contact_transition_send_ready") return { data: true, error: null };
               const hook = globalThis.__contactReleaseRpc;
               if (typeof hook !== "function") return { data: null, error: { message: "RPC_MISSING" } };
               try {
@@ -232,6 +233,7 @@ before(async () => {
   process.env.CONTACT_RELEASE_PGPORT = PORT;
   process.env.CONTACT_RELEASE_PGUSER = "contact_release_test";
   process.env.CONTACT_RELEASE_PGDATABASE = "contact_release_test";
+  process.env.CONTACT_SEND_MODE = "ready";
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test";
@@ -1045,12 +1047,14 @@ describe("production-shaped package 1C", { concurrency: 1 }, () => {
     state.targets.push({ id: target, source: "places", source_id: "src-suppress", name: "Suppress Shop" });
     const routeState = (globalThis as typeof globalThis & { __productionRoute: { targets: Array<Record<string, unknown>> } }).__productionRoute;
     routeState.targets = state.targets;
-    (globalThis as typeof globalThis & { __contactReleaseRpc?: (name: string, args: Record<string, unknown>) => Promise<unknown> }).__contactReleaseRpc = async () => ({
-      ok: true,
-      preserved: false,
-      status: "SUPPRESSED",
-      type: "hard",
-    });
+    const receiptId = "51515151-5151-4151-8151-515151515152";
+    const receipt = { ok: true, ownerId: USER_A, targetId: target, receiptId };
+    let triedApply = false;
+    (globalThis as typeof globalThis & { __contactReleaseRpc?: (name: string, args: Record<string, unknown>) => Promise<unknown> }).__contactReleaseRpc = async (name) => {
+      if (name === "business_stop_receive") return { ...receipt, state: "received", applyReady: true };
+      triedApply = name === "business_stop_apply";
+      return { ...receipt, state: "applied", preserved: false, status: "SUPPRESSED", type: "hard", suppressedUntil: null };
+    };
     const { POST } = await import("../../app/api/business/suppress/route");
     const response = await POST(new Request("https://autoaffi.test/api/business/suppress", {
       method: "POST",
@@ -1058,6 +1062,9 @@ describe("production-shaped package 1C", { concurrency: 1 }, () => {
       body: JSON.stringify({ targetId: target, type: "hard", reason: "stop" }),
     }));
     const body = await response.json();
+    assert.equal(triedApply, true);
+    assert.equal(response.status, 503);
+    assert.equal(body.ok, false);
     assert.notEqual(body.claimRemoved, true, JSON.stringify(body));
     assert.equal(body.claimRemoved ?? null, null);
   });

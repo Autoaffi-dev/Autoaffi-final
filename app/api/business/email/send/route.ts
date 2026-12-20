@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { pausedResponse, sendingPaused } from "@/lib/contact-manager/sendGate";
 import { NextResponse } from "next/server";
 import {
   encryptInboxToken,
@@ -410,6 +411,7 @@ async function sendViaGmail(input: {
 export async function POST(req: Request) {
   try {
     const userId = await requireUserId(req);
+    if (await sendingPaused()) return pausedResponse();
     const body = (await req.json().catch(() => ({}))) as SendBody;
 
     const originalRecipients = originalRecipientEntries(body?.to);
@@ -553,6 +555,7 @@ export async function POST(req: Request) {
       accessToken = refreshed.accessToken;
     }
 
+    if (await sendingPaused()) return pausedResponse();
     const claim = await contactReleaseClaimBatch({ actorId: userId, recipients });
     if (!claim.available) {
       return NextResponse.json(
@@ -580,7 +583,14 @@ export async function POST(req: Request) {
     }
 
     const deliveries: Array<{ to: string; state: string; finishSaved: boolean; historySaved: boolean; providerMessageId: string | null; providerThreadId: string | null }> = [];
+    let paused = false;
     for (const item of recipients) {
+      // Preserve any earlier recipients' receipts when a batch is interrupted.
+      if (paused || await sendingPaused()) {
+        paused = true;
+        deliveries.push({ to: item.recipient, state: "SENDING_PAUSED", finishSaved: false, historySaved: false, providerMessageId: null, providerThreadId: null });
+        continue;
+      }
       const handoff = await contactReleaseHandoff({
         actorId: userId,
         action: "first_outreach",
@@ -602,6 +612,12 @@ export async function POST(req: Request) {
         html,
         replyTo: replyTo || undefined,
       });
+      if (await sendingPaused()) {
+        // Leave the known attempt closed. Never retry a handoff during the switch.
+        paused = true;
+        deliveries.push({ to: item.recipient, state: "SENDING_PAUSED", finishSaved: false, historySaved: false, providerMessageId: null, providerThreadId: null });
+        continue;
+      }
       let receipt: GmailSendResponse | null = null;
       try {
         receipt = await sendViaGmail({ accessToken, rawMime });
@@ -695,7 +711,9 @@ export async function POST(req: Request) {
               at: nowIso,
             }
           : null,
-        message: allSent
+        message: paused
+          ? "Email sending is paused. Check individual results and do not send again."
+          : allSent
           ? historyMissing
             ? "Gmail accepted the message. The history was not saved."
             : "Each accepted recipient was sent separately."
@@ -705,7 +723,7 @@ export async function POST(req: Request) {
               ? "The outcome is unknown. Do not send again."
               : "Some recipients stayed blocked. Do not send the group again.",
       },
-      { status: allSent || acceptedButUnsaved ? 200 : 403 }
+      { status: paused ? 503 : allSent || acceptedButUnsaved ? 200 : 403 }
     );
   } catch (err: any) {
     const msg = err?.message ?? "Unknown error";

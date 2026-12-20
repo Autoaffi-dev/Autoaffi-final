@@ -93,7 +93,10 @@ registerHooks({
           return api;
         }
         export function createClient() {
-          return { from(table) { return builder(table); }, async rpc() { return { data: null, error: { message: "RPC_MISSING" } }; } };
+          return { from(table) { return builder(table); }, async rpc(name) {
+            if (name === "contact_transition_send_ready") return { data: true, error: null };
+            return { data: null, error: { message: "RPC_MISSING" } };
+          } };
         }
       `,
     };
@@ -428,6 +431,7 @@ describe("older app rollback", { concurrency: 1 }, () => {
     assert.equal(positive.result?.status, 200);
     assert.equal(gmailCalls, 1);
 
+    process.env.CONTACT_SEND_MODE = "ready";
     const currentContact = await import("../../app/api/contact-manager/send-email/route");
     seedInbox({
       id: "44444444-4444-4444-8444-444444444441",

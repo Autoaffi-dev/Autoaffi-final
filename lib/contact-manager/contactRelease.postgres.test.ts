@@ -161,6 +161,7 @@ registerHooks({
           return {
             from(table) { return builder(table); },
             async rpc(name, args) {
+              if (name === "contact_transition_send_ready") return { data: true, error: null };
               const hook = globalThis.__contactReleaseRpc;
               if (typeof hook !== "function") return { data: null, error: { message: "RPC_MISSING" } };
               try {
@@ -412,6 +413,7 @@ before(async () => {
     env: pgEnv("postgres"),
   });
   if (created.status !== 0) throw new Error(`ISOLATED_POSTGRES_CREATE_FAILED ${created.stderr || ""}`);
+  process.env.CONTACT_SEND_MODE = "ready";
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test";
@@ -1822,6 +1824,82 @@ describe("contact release on isolated postgres", { concurrency: 1 }, () => {
       assert.equal(psql(`select count(*) from public.business_events where meta->>'providerMessageId' = 'gmail-other-${pipe}'`), "0", order.name);
     }
     assert.equal(gmailCalls, callsBefore);
+  });
+
+  it("pauses both real handlers before reservation and during handoff without reopening the attempt", async () => {
+    const business = await import("../../app/api/business/email/send/route");
+    const manager = await import("../../app/api/contact-manager/send-email/route");
+    const actions = [
+      () => business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
+        to: "shop@example.com", subject: "Hello", text: "Hello", pipelineId: PIPELINE,
+      })),
+      () => manager.POST(request("https://autoaffi.test/api/contact-manager/send-email", USER_A, {
+        contactId: CONTACT, message: "We can visit on Friday.",
+      })),
+    ];
+    try {
+      for (const send of actions) {
+        resetRoute();
+        seedInbox();
+        allowBusiness();
+        seedContact({
+          id: CONTACT, user_id: USER_A, source_type: "business-finder", source_record_id: PIPELINE,
+          email: "shop@example.com", status: "new", do_not_contact: false, is_archived: false,
+        });
+        process.env.CONTACT_SEND_MODE = "paused";
+        assert.equal((await send()).status, 503);
+        assert.equal(psql("select count(*) from contact_send_reservations"), "0");
+        process.env.CONTACT_SEND_MODE = "ready";
+        beforeHandoff = async () => { process.env.CONTACT_SEND_MODE = "paused"; };
+        const halted = await send();
+        assert.equal(halted.status, 503, JSON.stringify(await halted.json()));
+        assert.equal(psql("select state from contact_send_reservations"), "delivering");
+        assert.equal((await send()).status, 503);
+        process.env.CONTACT_SEND_MODE = "ready";
+        assert.equal((await send()).status, 403);
+        assert.equal(gmailCalls, 0);
+      }
+    } finally {
+      process.env.CONTACT_SEND_MODE = "ready";
+      beforeHandoff = null;
+    }
+  });
+
+  it("finishes an in-flight receipt or unknown delivery and pauses the remainder of a batch", async () => {
+    const business = await import("../../app/api/business/email/send/route");
+    const gmailDouble = globalThis.fetch;
+    try {
+      for (const known of [true, false]) {
+        resetRoute();
+        seedInbox();
+        allowBusiness();
+        allowBusiness(PIPELINE_NEW, "other@example.com");
+        process.env.CONTACT_SEND_MODE = "ready";
+        state.gmailStatus = known ? 200 : 502;
+        globalThis.fetch = async (input, init) => {
+          const pending = gmailDouble(input, init);
+          process.env.CONTACT_SEND_MODE = "paused";
+          return pending;
+        };
+        const send = () => business.POST(request("https://autoaffi.test/api/business/email/send", USER_A, {
+          to: ["shop@example.com", "other@example.com"], pipelineIds: [PIPELINE, PIPELINE_NEW],
+          subject: "Hi", text: "Hello",
+        }));
+        const response = await send();
+        const body = await response.json();
+        assert.equal(response.status, 503, JSON.stringify(body));
+        assert.equal(body.deliveries[0].state, known ? "sent" : "unclear");
+        assert.equal(body.deliveries[1].state, "SENDING_PAUSED");
+        assert.equal(body.sent?.providerMessageId ?? null, known ? "gmail-double" : null);
+        assert.equal((await send()).status, 503);
+        assert.equal(psql("select state from contact_send_reservations where recipient_identity='shop@example.com'"), known ? "sent" : "unclear");
+        assert.equal(psql("select state from contact_send_reservations where recipient_identity='other@example.com'"), "reserved");
+        assert.equal(gmailCalls, 1);
+      }
+    } finally {
+      globalThis.fetch = gmailDouble;
+      process.env.CONTACT_SEND_MODE = "ready";
+    }
   });
 
   it("stops the Contact Manager route when a business suppression arrives before handoff", async () => {

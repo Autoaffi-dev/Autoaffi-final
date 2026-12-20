@@ -82,7 +82,6 @@ export async function POST(req: Request) {
     }
 
     const supabase = getAdminClient();
-    const nowIso = new Date().toISOString();
 
     // 1) Verify target exists
     const { data: targetRow, error: targetError } = await supabase
@@ -109,13 +108,42 @@ export async function POST(req: Request) {
       );
     }
 
-    const { data: applied, error: applyError } = await supabase.rpc("business_suppress_apply", {
-      p_owner: userId,
-      p_target: targetId,
-      p_type: type,
-      p_reason: reason,
-      p_until: type === "cooldown" ? suppressedUntil : null,
-    });
+    // Two transactions. A failed or lost apply response never loses a committed
+    // request. Repeating the request returns the same receipt for this owner.
+    let receiptId: string | null = null;
+    if (type === "hard") {
+      const { data, error } = await supabase.rpc("business_stop_receive", {
+        p_owner: userId, p_target: targetId, p_reason: reason,
+      });
+      if (error?.message === "TARGET_NOT_CONFIRMED") {
+        return NextResponse.json({ ok: false, error: "Target not found" }, { status: 404 });
+      }
+      if (error || data?.ok !== true || data.error != null || data.ownerId !== userId || data.targetId !== targetId ||
+          typeof data.receiptId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(data.receiptId) ||
+          typeof data.applyReady !== "boolean" || !["received", "unresolved"].includes(data.state) ||
+          (data.state === "unresolved" && data.applyReady)) {
+        return NextResponse.json({ ok: false, error: "STOP_NOT_CONFIRMED" }, { status: 503 });
+      }
+      receiptId = data.receiptId;
+      if (!data.applyReady) {
+        return NextResponse.json({
+          ok: false, state: data.state, receiptId, received: true, applied: false,
+          message: "Stop request received. The stop has not yet been confirmed.",
+        }, { status: 202 });
+      }
+    }
+
+    const { data: applied, error: applyError } = type === "hard"
+      ? await supabase.rpc("business_stop_apply", { p_owner: userId, p_target: targetId, p_receipt: receiptId })
+      : await supabase.rpc("business_suppress_apply", {
+          p_owner: userId, p_target: targetId, p_type: type, p_reason: reason, p_until: suppressedUntil,
+        });
+    if (type === "hard" && (applyError || applied?.ok !== true || applied.error != null || applied.state !== "applied" ||
+        applied.receiptId !== receiptId || applied.ownerId !== userId || applied.targetId !== targetId ||
+        applied.type !== "hard" || applied.status !== "SUPPRESSED" || applied.suppressedUntil !== null ||
+        typeof applied.claimRemoved !== "boolean" || typeof applied.preserved !== "boolean")) {
+      return NextResponse.json({ ok: false, error: "STOP_NOT_CONFIRMED" }, { status: 503 });
+    }
     const appliedRow = applied as {
       ok?: boolean;
       status?: string;
@@ -152,6 +180,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: claimRemoved !== null && storedType !== null && pipelineStatus !== null,
       mode: "live",
+      ...(type === "hard" ? { state: "applied", received: true, applied: true, receiptId } : {}),
       preserved: appliedRow.preserved === true,
       suppression: {
         targetId,

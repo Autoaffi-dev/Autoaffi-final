@@ -112,7 +112,10 @@ registerHooks({
           return api;
         }
         export function createClient() {
-          return { from(table) { return builder(table); } };
+          return { from(table) { return builder(table); }, async rpc(name) {
+            if (name === "contact_transition_send_ready") return { data: true, error: null };
+            throw new Error("Unexpected RPC");
+          } };
         }
       `,
     };
@@ -147,6 +150,7 @@ const previousEnv = {
   NODE_ENV: process.env.NODE_ENV,
   VERCEL_ENV: process.env.VERCEL_ENV,
   CRON_SECRET: process.env.CRON_SECRET,
+  CONTACT_SEND_MODE: process.env.CONTACT_SEND_MODE,
   NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
   SUPABASE_URL: process.env.SUPABASE_URL,
   SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -163,6 +167,7 @@ function restoreEnv(name: keyof typeof previousEnv) {
 }
 
 before(() => {
+  process.env.CONTACT_SEND_MODE = "ready";
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_URL = "https://example.supabase.co";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test";

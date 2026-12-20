@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { pausedResponse, sendingPaused } from "@/lib/contact-manager/sendGate";
 import { NextResponse } from "next/server";
 import {
   contactStopIsActive,
@@ -433,6 +434,7 @@ async function sendViaGmail(input: {
 export async function POST(req: Request) {
   try {
     const userId = await requireUserId(req);
+    if (await sendingPaused()) return pausedResponse();
     const body = (await req.json().catch(() => ({}))) as SendContactManagerEmailBody;
 
     const contactId = String(body.contactId || "").trim();
@@ -622,6 +624,7 @@ export async function POST(req: Request) {
           { status: 403 }
         );
       }
+      if (await sendingPaused()) return pausedResponse();
       const claim = await contactReleaseClaim({ ...releaseSubject, recipient: toEmail });
       if (!claim.available) {
         return NextResponse.json(
@@ -644,6 +647,7 @@ export async function POST(req: Request) {
           { status: 403 }
         );
       }
+      if (await sendingPaused()) return pausedResponse();
       const handoff = await contactReleaseHandoff({
         actorId: userId,
         action: claim.action,
@@ -662,6 +666,7 @@ export async function POST(req: Request) {
           { status: 403 }
         );
       }
+      if (await sendingPaused()) return pausedResponse();
       let receiptOk = false;
       try {
         sendResult = await sendViaGmail({ accessToken, rawMime });
@@ -726,6 +731,8 @@ export async function POST(req: Request) {
         priorServerSends: await countServerSends(userId, current.id),
         archived: current.is_archived === true,
       });
+      if (await sendingPaused()) return pausedResponse();
+      let pausedAtDelivery = false;
       const delivery = await deliverOneReservedReply({
         ledger: durableContactSendLedger(),
         decision,
@@ -744,13 +751,14 @@ export async function POST(req: Request) {
             sourceRecordId: String(latest.source_record_id || ""),
           };
         },
-        deliver: async () =>
-          sendViaGmail({
-            accessToken,
-            rawMime,
-          }),
+        deliver: async () => {
+          pausedAtDelivery = await sendingPaused();
+          if (pausedAtDelivery) throw new Error("SENDING_PAUSED");
+          return sendViaGmail({ accessToken, rawMime });
+        },
       });
 
+      if (pausedAtDelivery) return pausedResponse();
       if (!delivery.delivered) {
         return NextResponse.json(
           {
