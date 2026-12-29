@@ -1,7 +1,6 @@
 "use client";
 
 import { motion } from "framer-motion";
-import Link from "next/link";
 
 export default function Pricing() {
   return (
@@ -20,12 +19,12 @@ export default function Pricing() {
       </motion.h2>
 
       <p className="text-center text-slate-400 mb-4 max-w-2xl mx-auto">
-        Automation, recurring income and AI-powered growth — built for every creator level.
+        Plan prices stay the same. Checkout is not available from this page.
       </p>
 
       {/* ✅ Din “fee text” tillbaka i min version (globalt, diskret) */}
       <p className="text-center text-slate-500 text-xs mb-14 max-w-2xl mx-auto">
-        Checkout charges these monthly prices. We cover payment processing.
+        Listed monthly prices are $9, $19 and $39. Purchase is not available here.
       </p>
 
       <div className="grid md:grid-cols-3 gap-8 max-w-6xl mx-auto">
@@ -42,21 +41,17 @@ export default function Pricing() {
             <p className="text-4xl font-extrabold mb-6">$9/mo</p>
 
             <ul className="mt-6 space-y-3 text-slate-300 text-sm mb-8">
-              <li>✔ Access to commissionable product offers (curated)</li>
+              <li>✔ Save your own offer links</li>
               <li>✔ Simple link structure + tracking basics</li>
               <li>✔ Content planning foundations (routine + structure)</li>
-              <li>✔ Merchandise-ready QR assets (online + offline growth)</li>
               <li>✔ Daily focus guidance (starter level)</li>
               <li>✔ Email support</li>
             </ul>
           </div>
 
-          <Link
-            href="/login"
-            className="w-full text-center rounded-full bg-slate-800 hover:bg-slate-700 text-white py-2 font-semibold transition-all"
-          >
-            Get Started
-          </Link>
+          <p className="w-full text-center rounded-full bg-slate-800 text-white py-2 font-semibold">
+            Purchase is not available
+          </p>
         </motion.div>
 
         {/* PRO */}
@@ -73,20 +68,16 @@ export default function Pricing() {
 
             <ul className="space-y-3 text-slate-300 text-sm mb-8">
               <li>✔ Everything in Basic</li>
-              <li>✔ More product offer access + smarter recommendations</li>
-              <li>✔ Reels generator workflows (faster content output)</li>
-              <li>✔ Growth Engine unlocked (pipeline + outreach templates)</li>
-              <li>✔ MLGS Leads: access to stronger lead discovery workflows</li>
-              <li>✔ AI Coach (better daily priorities + guidance)</li>
+              <li>✔ Reels generator workflows</li>
+              <li>✔ Viral Heads-Up and Smart Suggestions when a verified catalog exists</li>
+              <li>✔ Autoaffi Pushes</li>
+              <li>✔ AI Coach blueprint you can copy</li>
             </ul>
           </div>
 
-          <Link
-            href="/login"
-            className="w-full text-center rounded-full bg-yellow-500 text-slate-900 font-semibold py-2 hover:bg-yellow-400 transition-all"
-          >
-            Upgrade to Pro
-          </Link>
+          <p className="w-full text-center rounded-full bg-yellow-500 text-slate-900 font-semibold py-2">
+            Purchase is not available
+          </p>
         </motion.div>
 
         {/* ELITE */}
@@ -103,25 +94,13 @@ export default function Pricing() {
 
             <ul className="space-y-3 text-slate-300 text-sm mb-8">
               <li>✔ Everything in Pro</li>
-              <li>✔ High-ticket + recurring focus boosted</li>
-              <li>✔ Advanced growth workflows + priority support</li>
-              <li>✔ Merchandise-ready QR assets (online + offline growth)</li>
-
-              {/* ✅ VIP punkt – stark men inte “guarantee” */}
-              <li>
-                ✔ Eligibility to earn commission from new Autoaffi subscribers via platform-run campaigns (when available)
-              </li>
-
-              <li>✔ VIP support & strategy sessions</li>
+              <li>✔ Priority support</li>
             </ul>
           </div>
 
-          <Link
-            href="/login"
-            className="w-full text-center rounded-full bg-slate-800 hover:bg-slate-700 text-white py-2 font-semibold transition-all"
-          >
-            Go Elite
-          </Link>
+          <p className="w-full text-center rounded-full bg-slate-800 text-white py-2 font-semibold">
+            Purchase is not available
+          </p>
         </motion.div>
       </div>
     </section>

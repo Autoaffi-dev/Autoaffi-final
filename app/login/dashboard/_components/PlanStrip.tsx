@@ -82,9 +82,12 @@ export default function PlanStrip({ view, beginnerHoursLeft }: PlanStripProps) {
           {billingMessage ? <span className="text-slate-400">{billingMessage}</span> : null}
 
           {showUpgrade && (
-            <button className="rounded-full bg-emerald-500 px-3 py-1 font-semibold text-black hover:bg-emerald-400">
+            <a
+              href="/login/dashboard/pricing"
+              className="rounded-full bg-emerald-500 px-3 py-1 font-semibold text-black hover:bg-emerald-400"
+            >
               See Elite benefits
-            </button>
+            </a>
           )}
         </div>
       </div>

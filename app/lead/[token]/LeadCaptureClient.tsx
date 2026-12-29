@@ -162,10 +162,6 @@ export default function LeadCaptureClient({
 
       {errMsg ? <div className="text-xs text-red-300">{errMsg}</div> : null}
       {okMsg ? <div className="text-xs text-emerald-300">{okMsg}</div> : null}
-
-      <div className="text-[11px] text-white/35">
-        Mode: {mode} → effective: {effectiveMode} {nextUrl ? "• Next available" : ""}
-      </div>
     </form>
   );
 }

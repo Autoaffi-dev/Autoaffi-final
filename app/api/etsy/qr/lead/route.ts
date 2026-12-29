@@ -190,6 +190,7 @@ export async function GET(req: Request) {
   const daysRaw = parseInt(url.searchParams.get("days") || "30", 10);
   const limitRaw = parseInt(url.searchParams.get("limit") || "50", 10);
   const cursor = url.searchParams.get("cursor");
+  const assetId = url.searchParams.get("asset_id");
 
   const days = clampInt(Number.isFinite(daysRaw) ? daysRaw : 30, 1, 365);
   const limit = clampInt(Number.isFinite(limitRaw) ? limitRaw : 50, 1, 200);
@@ -203,6 +204,8 @@ export async function GET(req: Request) {
     .gte("ts", fromDate)
     .order("ts", { ascending: false })
     .limit(limit + 1);
+
+  if (assetId) q = q.eq("asset_id", assetId);
 
   if (cursor) q = q.lt("ts", cursor);
 

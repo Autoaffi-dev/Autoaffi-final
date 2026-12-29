@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isCronRequestAuthorized } from "@/lib/auth/cronAuth";
 import { mockSocialLeadsAllowed } from "@/lib/leads/externalCollectionPolicy";
+import { stockholmWeekKey } from "@/lib/dashboard/stockholmTime";
 
 export const runtime = "nodejs";
 
@@ -69,13 +70,7 @@ function getISOWeekNumber(d = new Date()) {
 }
 
 function getWeekKeyStockholm() {
-  const now = getStockholmNow();
-  const year = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Europe/Stockholm",
-    year: "numeric",
-  }).format(now);
-  const week = String(getISOWeekNumber(now)).padStart(2, "0");
-  return `${year}-W${week}`;
+  return stockholmWeekKey(getStockholmNow());
 }
 
 function hashString(str: string) {

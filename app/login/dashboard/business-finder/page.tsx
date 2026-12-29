@@ -2587,7 +2587,7 @@ Reset
           </Link>
 
           <Link
-            href="/login/dashboard/leads"
+            href="/login/dashboard/leads-hub"
             className="inline-flex items-center gap-2 rounded-xl border border-yellow-400/30 px-4 py-3 text-sm font-medium text-yellow-300 transition hover:bg-yellow-400/10"
           >
             Open Leads Hub

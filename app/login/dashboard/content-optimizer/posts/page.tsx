@@ -5,6 +5,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ChangeEvent,
   type KeyboardEvent,
 } from "react";
@@ -23,6 +24,14 @@ import {
   postsProductSyncKey,
 } from "@/lib/affiliate/cj/postsOfferEligibility";
 import { buildPublicGoOfferUrl } from "@/lib/auth/publicAppOrigin";
+import SaveDraftBar from "../../_components/SaveDraftBar";
+import MyDraftsList from "../../_components/MyDraftsList";
+import SharedIdeaNote from "../../_components/SharedIdeaNote";
+import { nextOfferSelection } from "@/lib/dashboard/contentDrafts";
+import { lookupOwnedOffer } from "@/lib/dashboard/offerLookup";
+import { offerIdForSave, type OfferLookupStatus } from "@/lib/dashboard/offerSaveState";
+import { clearOwnedUnsavedWork, listOwnedUnsavedWork, localWorkMatchesOpenDraft, readLegacyUnsavedWork, readOwnedUnsavedWork, readOwnedUnsavedWorkForDraft, readSessionUserId, rememberUnsavedOwner } from "@/lib/dashboard/unsavedWork";
+import { workspaceAccountState } from "@/lib/dashboard/editorSession";
 
 type Mode = "content_only" | "content_and_offer";
 type InputStyle = "manual" | "scan_link";
@@ -1294,6 +1303,10 @@ export default function PostOptimizerPage() {
   const [vaultLoading, setVaultLoading] = useState(false);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [selectedVaultOfferId, setSelectedVaultOfferId] = useState<string | null>(null);
+  const [explicitNone, setExplicitNone] = useState(false);
+  const [reloadLinkBlock, setReloadLinkBlock] = useState<{ session: string; draftId: string } | null>(null);
+  const explicitNoneRef = useRef(false);
+  explicitNoneRef.current = explicitNone;
 
   const [keywords, setKeywords] = useState("");
   const [offerIdea, setOfferIdea] = useState("");
@@ -1304,6 +1317,7 @@ export default function PostOptimizerPage() {
     const query = buildOfferSearchQuery(rawQuery);
 
     if (!query) {
+      productChoiceSeq.current += 1;
       setProductResults([]);
       setSelectedProductId(null);
       setSelectedSearchSavedOffer(null);
@@ -1312,6 +1326,13 @@ export default function PostOptimizerPage() {
       return;
     }
 
+    productChoiceSeq.current += 1;
+    const searchSeq = productSearchSeq.current + 1;
+    productSearchSeq.current = searchSeq;
+    const searchAccount = editorUserIdRef.current;
+    const searchDraftSeq = draftLoadSeq.current;
+    setSelectedProductId(null);
+    setOfferLookupStatus((current) => (current === "pending" ? "none" : current));
     setLoadingProducts(true);
     setProductSearchError(null);
 
@@ -1322,6 +1343,10 @@ export default function PostOptimizerPage() {
           "&limit=18&context=posts"
       );
       const data = await res.json();
+      const liveAccount = await readSessionUserId();
+      if (searchSeq !== productSearchSeq.current || searchDraftSeq !== draftLoadSeq.current || !searchAccount || liveAccount !== searchAccount) {
+        return;
+      }
 
       const rawResults = Array.isArray(data.results) ? data.results : [];
 
@@ -1387,8 +1412,11 @@ export default function PostOptimizerPage() {
       const topResult = finalResults[0];
       const topResultStrong = isStrongEnoughProductMatch(topResult, rawQuery);
 
-      if (topResultStrong) {
+      if (topResultStrong && !openDraftIdRef.current) {
         setSelectedProductId(topResult.id);
+        setProductSearchError(null);
+      } else if (topResultStrong) {
+        setSelectedProductId(null);
         setProductSearchError(null);
       } else {
         setSelectedProductId(null);
@@ -1397,6 +1425,7 @@ export default function PostOptimizerPage() {
         );
       }
     } catch (err) {
+      if (searchSeq !== productSearchSeq.current) return;
       console.error("Product search error:", err);
       setProductResults([]);
       setSelectedProductId(null);
@@ -1404,7 +1433,7 @@ export default function PostOptimizerPage() {
       setLastSyncedProductKey("");
       setProductSearchError("Search failed. Try again.");
     } finally {
-      setLoadingProducts(false);
+      if (searchSeq === productSearchSeq.current) setLoadingProducts(false);
     }
   }
 
@@ -1416,6 +1445,9 @@ export default function PostOptimizerPage() {
   }
 
   async function loadVaultOffers() {
+    const vaultSeq = vaultLoadSeq.current + 1;
+    vaultLoadSeq.current = vaultSeq;
+    const vaultAccount = editorUserIdRef.current;
     try {
       setVaultLoading(true);
       setVaultError(null);
@@ -1425,6 +1457,8 @@ export default function PostOptimizerPage() {
       });
 
       const json = await res.json();
+      const liveAccount = await readSessionUserId();
+      if (vaultSeq !== vaultLoadSeq.current || (vaultAccount && liveAccount !== vaultAccount)) return;
 
       if (!res.ok || !json?.ok) {
         throw new Error(json?.error || "Failed to load offer vault");
@@ -1434,15 +1468,28 @@ export default function PostOptimizerPage() {
       setVaultOffers(items);
 
       setSelectedVaultOfferId((prev) => {
-        if (prev && items.some((item) => item.id === prev)) return prev;
-        const primary = items.find((item) => item.is_primary);
-        if (primary?.id) return primary.id;
-        return items[0]?.id || null;
+        if (openDraftIdRef.current || explicitNoneRef.current) return prev;
+        return nextOfferSelection({
+          currentId: prev,
+          explicitNone: explicitNoneRef.current,
+          items,
+        });
       });
+      if (selectedVaultOfferId && !items.some((item) => item.id === selectedVaultOfferId)) {
+        const lookup = await lookupOwnedOffer({ offerId: selectedVaultOfferId, channel: "posts" });
+        if (lookup.status === "found") {
+          setVaultOffers((current) => current.some((item) => item.id === lookup.offer.id) ? current : [...current, lookup.offer as SavedOffer]);
+        } else if (lookup.status === "read_error") {
+          setDraftNotice("The saved offer could not be read. Your current text is unchanged.");
+        } else if (lookup.status === "missing") {
+          setDraftNotice("The saved offer is no longer available. The text is still here.");
+        }
+      }
     } catch (e: any) {
+      if (vaultSeq !== vaultLoadSeq.current) return;
       setVaultError(e?.message || "Failed to load offer vault");
     } finally {
-      setVaultLoading(false);
+      if (vaultSeq === vaultLoadSeq.current) setVaultLoading(false);
     }
   }
 
@@ -1488,7 +1535,11 @@ export default function PostOptimizerPage() {
     return vaultOffers.find((offer) => offer.id === selectedVaultOfferId) || null;
   }, [vaultOffers, selectedVaultOfferId]);
 
-  const candidateVaultOffer = selectedVaultOffer || primaryVaultOffer || null;
+  const candidateVaultOffer = selectedVaultOfferId
+    ? selectedVaultOffer
+    : explicitNone
+      ? null
+      : primaryVaultOffer;
   const activeVaultOffer = candidateVaultOffer;
   const eligibleActiveVaultOffer = eligiblePostsSavedOffer(
     candidateVaultOffer,
@@ -1524,15 +1575,31 @@ export default function PostOptimizerPage() {
         externalId: product.external_id,
         platform,
       });
-      if (!syncKey || lastSyncedProductKey === syncKey) return;
+      if (!syncKey) return;
+      if (lastSyncedProductKey === syncKey && confirmedChoiceRef.current === syncKey) {
+        setOfferLookupStatus("found");
+        return;
+      }
+      if (fetchingChoiceRef.current === syncKey) return;
 
+      const choiceSeq = productChoiceSeq.current;
+      const draftSeq = draftLoadSeq.current;
+      pendingChoiceKeyRef.current = syncKey;
+      fetchingChoiceRef.current = syncKey;
       try {
         setSavingSelectedProduct(true);
+
+        const liveAccount = await readSessionUserId();
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current || !liveAccount || liveAccount !== editorUserIdRef.current) {
+          if (pendingChoiceKeyRef.current === syncKey) pendingChoiceKeyRef.current = "";
+          return;
+        }
 
         const res = await fetch("/api/offers/select", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
+            editorUserId: editorUserIdRef.current,
             from: "posts",
             promotionPlatform: platform,
             item: {
@@ -1560,17 +1627,31 @@ export default function PostOptimizerPage() {
           throw new Error(code || "Failed to sync selected product");
         }
 
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current) {
+          if (pendingChoiceKeyRef.current === syncKey) pendingChoiceKeyRef.current = "";
+          return;
+        }
         setOfferSyncNotice("");
         setSelectedSearchSavedOffer(json.saved);
+        setExplicitNone(false);
+        if (json.saved?.id) setSelectedVaultOfferId(json.saved.id);
+        setOfferLookupStatus("found");
         setLastSyncedProductKey(syncKey);
+        confirmedChoiceRef.current = syncKey;
+        if (pendingChoiceKeyRef.current === syncKey) pendingChoiceKeyRef.current = "";
       } catch (err: any) {
+        if (pendingChoiceKeyRef.current === syncKey) pendingChoiceKeyRef.current = "";
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current) return;
         setSelectedSearchSavedOffer(null);
+        setOfferLookupStatus("read_error");
         setLastSyncedProductKey("");
+        confirmedChoiceRef.current = "";
         if (String(product.source || "").toLowerCase() === "cj") {
           setOfferSyncNotice(cjCustomerMessage(String(err?.message || "")));
         }
         console.error("Failed to sync selected product into user_offers", err);
       } finally {
+        if (choiceSeq === productChoiceSeq.current && fetchingChoiceRef.current === syncKey) fetchingChoiceRef.current = "";
         setSavingSelectedProduct(false);
       }
     },
@@ -1623,6 +1704,370 @@ export default function PostOptimizerPage() {
   const [caption, setCaption] = useState("");
   const [body, setBody] = useState("");
   const [selectedCTA, setSelectedCTA] = useState<string | null>(null);
+  const editorTouchedRef = useRef(false);
+  const draftLoadSeq = useRef(0);
+  const [openDraftId, setOpenDraftId] = useState<string | null>(null);
+  const [openDraftKey, setOpenDraftKey] = useState<string | null>(null);
+  const [openDraftVersion, setOpenDraftVersion] = useState<number | null>(null);
+  const [editSessionId, setEditSessionId] = useState("posts-edit-start");
+  const reloadLinkBlocked = Boolean(reloadLinkBlock && reloadLinkBlock.session === editSessionId && reloadLinkBlock.draftId === openDraftId);
+  const [customerEdited, setCustomerEdited] = useState(false);
+  const [customerChoseHook, setCustomerChoseHook] = useState(false);
+  const [draftNotice, setDraftNotice] = useState("");
+  const [legacyUnsaved, setLegacyUnsaved] = useState<{ hook: string; caption: string; body: string; offerId: string | null; clientDraftKey: string | null } | null>(null);
+  const [offerLookupStatus, setOfferLookupStatus] = useState<OfferLookupStatus>("none");
+  const [pendingIdea, setPendingIdea] = useState<string | null>(null);
+  const [pendingIdeaOfferId, setPendingIdeaOfferId] = useState<string | null>(null);
+  const [accountLocked, setAccountLocked] = useState(false);
+  const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
+  const [otherLocalKept, setOtherLocalKept] = useState(false);
+  const [versionConflict, setVersionConflict] = useState(false);
+  const [savedServerVersion, setSavedServerVersion] = useState<number | null>(null);
+  const [confirmedDraft, setConfirmedDraft] = useState({ hook: "", caption: "", body: "", offerId: null as string | null });
+  const editorUserIdRef = useRef<string | null>(null);
+  const productChoiceSeq = useRef(0);
+  const sessionCheckSeq = useRef(0);
+  const vaultLoadSeq = useRef(0);
+  const productSearchSeq = useRef(0);
+  const pendingChoiceKeyRef = useRef("");
+  const fetchingChoiceRef = useRef("");
+  const confirmedChoiceRef = useRef("");
+  const openDraftIdRef = useRef<string | null>(null);
+  openDraftIdRef.current = openDraftId;
+  const accountLockedRef = useRef(false);
+  accountLockedRef.current = accountLocked;
+  const workspaceEpochRef = useRef(0);
+  workspaceEpochRef.current = workspaceEpoch;
+
+  async function startOwnWorkspace() {
+    const sessionUserId = await readSessionUserId();
+    if (!sessionUserId) {
+      setAccountLocked(true);
+      return;
+    }
+    editorUserIdRef.current = sessionUserId;
+    bumpEditSession();
+    productChoiceSeq.current += 1;
+    productSearchSeq.current += 1;
+    pendingChoiceKeyRef.current = "";
+    fetchingChoiceRef.current = "";
+    confirmedChoiceRef.current = "";
+    setLoadingProducts(false);
+    editorTouchedRef.current = false;
+    setCustomerEdited(false);
+    setCustomerChoseHook(false);
+    setCustomHook("");
+    setCaption("");
+    setBody("");
+    setHasGenerated(false);
+    setOpenDraftId(null);
+    setOpenDraftKey(null);
+    setOpenDraftVersion(null);
+    setExplicitNone(false);
+    setSelectedVaultOfferId(null);
+    setSelectedSearchSavedOffer(null);
+    setOfferLookupStatus("none");
+    setLastSyncedProductKey("");
+    setPendingIdea(null);
+    setPendingIdeaOfferId(null);
+    setLegacyUnsaved(null);
+    setOtherLocalKept(false);
+    setVersionConflict(false);
+    setSavedServerVersion(null);
+    setConfirmedDraft({ hook: "", caption: "", body: "", offerId: null });
+    setKeywords("");
+    setOfferIdea("");
+    setManualLink("");
+    setImageFile(null);
+    setImagePreviewUrl(null);
+    setImageError("");
+    setProductResults([]);
+    setSelectedProductId(null);
+    setVaultOffers([]);
+    vaultLoadSeq.current += 1;
+    void loadVaultOffers();
+    const unsaved = readOwnedUnsavedWork({
+      userId: sessionUserId,
+      channel: "posts",
+      read: (key) => sessionStorage.getItem(key),
+    });
+    if (unsaved && !unsaved.legacyUnknown) {
+      setCustomHook(unsaved.hook || "");
+      setCaption(unsaved.caption || "");
+      setBody(unsaved.body || "");
+      setHasGenerated(true);
+      setCustomerEdited(true);
+      if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+      if (unsaved.draftId) setOpenDraftId(unsaved.draftId);
+      if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+      if (unsaved.offerId) {
+        setExplicitNone(false);
+        setSelectedVaultOfferId(unsaved.offerId);
+      }
+      editorTouchedRef.current = true;
+    }
+    setAccountLocked(false);
+    setWorkspaceEpoch((value) => value + 1);
+    setDraftNotice("This account's editor is open. The previous account's text was left unused.");
+  }
+
+  function bumpEditSession() {
+    draftLoadSeq.current += 1;
+    setEditSessionId(`posts-edit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  }
+
+  function clearActiveSearchChoice() {
+    productChoiceSeq.current += 1;
+    productSearchSeq.current += 1;
+    pendingChoiceKeyRef.current = "";
+    fetchingChoiceRef.current = "";
+    confirmedChoiceRef.current = "";
+    setLastSyncedProductKey("");
+    setSelectedProductId(null);
+    setSelectedSearchSavedOffer(null);
+    setProductResults([]);
+    setLoadingProducts(false);
+    setSelectedVaultOfferId(null);
+    setOfferLookupStatus("pending");
+  }
+
+  async function applyDraftOffer(offerId: string | null, seq: number) {
+    if (seq !== draftLoadSeq.current) return;
+    if (!offerId) {
+      setOfferLookupStatus("none");
+      setExplicitNone(true);
+      setSelectedVaultOfferId(null);
+      setSelectedSearchSavedOffer(null);
+      setSelectedProductId(null);
+      return;
+    }
+    setOfferLookupStatus("pending");
+    setExplicitNone(false);
+    setSelectedVaultOfferId(offerId);
+    const lookup = await lookupOwnedOffer({ offerId, channel: "posts" });
+    if (seq !== draftLoadSeq.current) return;
+    if (lookup.status === "found") {
+      setOfferLookupStatus("found");
+      setVaultOffers((current) => current.some((item) => item.id === lookup.offer.id) ? current : [...current, lookup.offer as SavedOffer]);
+      return;
+    }
+    setOfferLookupStatus(lookup.status === "unauthorized" ? "read_error" : lookup.status);
+    if (lookup.status === "read_error" || lookup.status === "unauthorized") {
+      setDraftNotice("The saved offer could not be read. Your current text is unchanged.");
+      return;
+    }
+    setDraftNotice("The saved offer is no longer available. The text is still here.");
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const draftId = params.get("draft");
+    const idea = params.get("idea");
+    const offerId = params.get("offer");
+    const readOpenDraftWork = (userId: string) => draftId
+      ? readOwnedUnsavedWorkForDraft({ userId, channel: "posts", draftId, read: (key) => sessionStorage.getItem(key) })
+      : readOwnedUnsavedWork({ userId, channel: "posts", read: (key) => sessionStorage.getItem(key) });
+    const onFocus = () => {
+      const request = sessionCheckSeq.current + 1;
+      sessionCheckSeq.current = request;
+      void readSessionUserId().then((sessionUserId) => {
+        if (request !== sessionCheckSeq.current) return;
+        const locked = workspaceAccountState({ editorUserId: editorUserIdRef.current, sessionUserId }) !== "ready";
+        if (locked) draftLoadSeq.current += 1;
+        setAccountLocked(locked);
+      });
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    void (async () => {
+      const request = sessionCheckSeq.current + 1;
+      sessionCheckSeq.current = request;
+      const userId = await readSessionUserId();
+      if (request !== sessionCheckSeq.current) return;
+      if (userId) {
+        editorUserIdRef.current = userId;
+        const sessionUserId = await readSessionUserId();
+        if (request !== sessionCheckSeq.current) return;
+        setAccountLocked(workspaceAccountState({ editorUserId: userId, sessionUserId }) !== "ready");
+        rememberUnsavedOwner(userId, (key, value) => sessionStorage.setItem(key, value), (key) => sessionStorage.getItem(key));
+      }
+      const unsaved = userId ? readOpenDraftWork(userId) : null;
+      const legacy = userId && !unsaved
+        ? readLegacyUnsavedWork({ userId, channel: "posts", read: (key) => sessionStorage.getItem(key) })
+        : null;
+      if (legacy?.legacyUnknown || unsaved?.legacyUnknown) {
+        const older = legacy?.legacyUnknown ? legacy : unsaved;
+        if (older) {
+          setLegacyUnsaved({
+            hook: older.hook,
+            caption: older.caption,
+            body: older.body,
+            offerId: older.offerId,
+            clientDraftKey: older.clientDraftKey,
+          });
+          setDraftNotice("Older unsaved text was found. Choose whether to restore it. Nothing was replaced.");
+        }
+      }
+      if (idea && unsaved && !unsaved.legacyUnknown) {
+        setPendingIdea(idea);
+        setPendingIdeaOfferId(offerId);
+        setDraftNotice("You have unsaved text. Choose whether to keep it or open the new idea.");
+      } else if (idea && !editorTouchedRef.current) {
+        setBody(idea);
+        setHasGenerated(true);
+        setCustomerEdited(true);
+        if (offerId) void applyDraftOffer(offerId, draftLoadSeq.current);
+      } else if (offerId && !draftId && !idea) {
+        setExplicitNone(false);
+        setSelectedVaultOfferId((current) => current || offerId);
+      }
+      if (!draftId) {
+        if (unsaved && !unsaved.legacyUnknown && !idea && !editorTouchedRef.current) {
+          setCustomHook(unsaved.hook || "");
+          setCaption(unsaved.caption || "");
+          setBody(unsaved.body || "");
+          setHasGenerated(true);
+          setCustomerEdited(true);
+          if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+          if (unsaved.draftId) setOpenDraftId(unsaved.draftId);
+          if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+          if (unsaved.offerId) {
+            setExplicitNone(false);
+            setSelectedVaultOfferId(unsaved.offerId);
+          } else {
+            setExplicitNone(true);
+            setSelectedVaultOfferId(null);
+          }
+          editorTouchedRef.current = true;
+        }
+        return;
+      }
+      const seq = draftLoadSeq.current + 1;
+      draftLoadSeq.current = seq;
+      try {
+        const res = await fetch(`/api/dashboard/content-drafts?id=${encodeURIComponent(draftId)}`, { cache: "no-store" });
+        const payload = await res.json();
+        if (seq !== draftLoadSeq.current) return;
+        const liveUserId = await readSessionUserId();
+        if (workspaceAccountState({ editorUserId: editorUserIdRef.current, sessionUserId: liveUserId }) !== "ready") return;
+        const draft = Array.isArray(payload?.drafts) ? payload.drafts[0] : null;
+        const matches = Boolean(unsaved && !unsaved.legacyUnknown && localWorkMatchesOpenDraft({
+          storedDraftId: unsaved.draftId,
+          storedClientDraftKey: unsaved.clientDraftKey,
+          openDraftId: draft?.id || draftId,
+          openClientDraftKey: draft?.client_draft_key || null,
+        }));
+        const otherCopies = userId
+          ? listOwnedUnsavedWork({ userId, channel: "posts", read: (key) => sessionStorage.getItem(key) }).filter((item) => !localWorkMatchesOpenDraft({
+              storedDraftId: item.draftId,
+              storedClientDraftKey: item.clientDraftKey,
+              openDraftId: draft?.id || draftId,
+              openClientDraftKey: draft?.client_draft_key || null,
+            }))
+          : [];
+        if ((unsaved && !unsaved.legacyUnknown && !matches) || otherCopies.length) {
+          setOtherLocalKept(true);
+          setDraftNotice("Another draft has unsaved text. That local copy is kept.");
+        }
+        if (draft) {
+          setConfirmedDraft({
+            hook: draft.hook || "",
+            caption: draft.caption || "",
+            body: draft.body || "",
+            offerId: draft.offer_id || null,
+          });
+          setSavedServerVersion(typeof draft.version === "number" ? draft.version : null);
+        }
+        if (matches && unsaved && draft && typeof unsaved.version === "number" && typeof draft.version === "number" && unsaved.version < draft.version) {
+          setVersionConflict(true);
+          setOpenDraftId(draft.id || draftId);
+          setOpenDraftKey(draft.client_draft_key || unsaved.clientDraftKey);
+          setOpenDraftVersion(unsaved.version);
+          setCustomHook(unsaved.hook || "");
+          setCaption(unsaved.caption || "");
+          setBody(unsaved.body || "");
+          setHasGenerated(true);
+          setCustomerEdited(true);
+          clearActiveSearchChoice();
+          if (unsaved.offerId) {
+            setExplicitNone(false);
+            setSelectedVaultOfferId(unsaved.offerId);
+            void applyDraftOffer(unsaved.offerId, seq);
+          } else {
+            setExplicitNone(true);
+            setSelectedVaultOfferId(null);
+            setSelectedSearchSavedOffer(null);
+            setSelectedProductId(null);
+            setOfferLookupStatus("none");
+          }
+          setDraftNotice("The saved draft is newer than the local copy. Choose which text to keep.");
+          editorTouchedRef.current = true;
+          return;
+        }
+        if (matches && unsaved) {
+          setCustomHook(unsaved.hook || "");
+          setCaption(unsaved.caption || "");
+          setBody(unsaved.body || "");
+          setHasGenerated(true);
+          setCustomerEdited(true);
+          if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+          setOpenDraftId(draftId);
+          if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+          clearActiveSearchChoice();
+          if (unsaved.offerId) {
+            setExplicitNone(false);
+            setSelectedVaultOfferId(unsaved.offerId);
+            void applyDraftOffer(unsaved.offerId, seq);
+          } else {
+            setExplicitNone(true);
+            setSelectedVaultOfferId(null);
+            setSelectedSearchSavedOffer(null);
+            setSelectedProductId(null);
+            setOfferLookupStatus("none");
+          }
+          setDraftNotice("Your newer unsaved text is open. The saved draft was not replaced.");
+          editorTouchedRef.current = true;
+          return;
+        }
+        if (editorTouchedRef.current) return;
+        if (!draft) {
+          setDraftNotice("This draft could not be read. Your current text is unchanged.");
+          return;
+        }
+        if (draft.channel !== "posts") {
+          setDraftNotice("This draft belongs to the Reels editor.");
+          return;
+        }
+        setCustomHook(draft.hook || "");
+        setCaption(draft.caption || "");
+        setBody(draft.body || "");
+        setHasGenerated(true);
+        setCustomerEdited(true);
+        setCustomerChoseHook(Boolean(draft.hook));
+        setOpenDraftId(draft.id || null);
+        setOpenDraftKey(draft.client_draft_key || null);
+        setOpenDraftVersion(typeof draft.version === "number" ? draft.version : null);
+        setSavedServerVersion(typeof draft.version === "number" ? draft.version : null);
+        setConfirmedDraft({
+          hook: draft.hook || "",
+          caption: draft.caption || "",
+          body: draft.body || "",
+          offerId: draft.offer_id || null,
+        });
+        clearActiveSearchChoice();
+        void applyDraftOffer(draft.offer_id || null, seq);
+        if (draft.offer_state === "missing") {
+          setDraftNotice("The saved offer is no longer available. The text is still here.");
+        }
+      } catch {
+        setDraftNotice("This draft could not be read. Your current text is unchanged.");
+      }
+    })();
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
 
   const [hasGenerated, setHasGenerated] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
@@ -1702,11 +2147,12 @@ export default function PostOptimizerPage() {
     manualLink,
   ]);
 
-  const productAffiliateUrl: string | undefined =
-    buildDisplayAffiliateLink({
-      activeVaultOffer: eligibleActiveVaultOffer,
-      selectedSearchSavedOffer: eligibleSelectedSearchOffer,
-    }) || undefined;
+  const productAffiliateUrl: string | undefined = reloadLinkBlocked
+    ? undefined
+    : buildDisplayAffiliateLink({
+        activeVaultOffer: eligibleActiveVaultOffer,
+        selectedSearchSavedOffer: eligibleSelectedSearchOffer,
+      }) || undefined;
 
   const recommendedCTA = useMemo(() => {
     return recommendPostsCta({
@@ -1904,6 +2350,8 @@ export default function PostOptimizerPage() {
         )
       );
       setCustomHook(selectedHook);
+      setCustomerEdited(true);
+      setCustomerChoseHook(true);
       setCaption(freshCaption);
       setBody(freshBody);
       setLastGeneratedCopy({
@@ -2261,6 +2709,7 @@ export default function PostOptimizerPage() {
     <main className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-50 px-4 py-8 md:py-10">
       <div className="mx-auto flex max-w-6xl flex-col gap-8 lg:flex-row">
         <div className="flex-1">
+          <SharedIdeaNote surface="posts" />
           <header className="mb-4">
             <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
               Content Optimizer
@@ -2277,6 +2726,15 @@ export default function PostOptimizerPage() {
             </p>
           </header>
 
+          {accountLocked ? (
+            <section className="mb-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 text-sm">
+              <p className="text-slate-300">This editor belongs to the account that opened it. The previous text is hidden.</p>
+              <button type="button" className="mt-3 rounded-full bg-yellow-400 px-4 py-2 text-sm font-semibold text-slate-900" onClick={() => void startOwnWorkspace()}>
+                Start this account&apos;s editor
+              </button>
+            </section>
+          ) : null}
+          <div className={accountLocked ? "hidden" : undefined} aria-hidden={accountLocked}>
           <section className="mb-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 text-xs shadow-[0_18px_50px_rgba(0,0,0,0.6)]">
             <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
               What do you want to do?
@@ -2489,6 +2947,15 @@ export default function PostOptimizerPage() {
                               key={offer.id}
                               type="button"
                               onClick={() => {
+                                productChoiceSeq.current += 1;
+                                productSearchSeq.current += 1;
+                                pendingChoiceKeyRef.current = "";
+                                fetchingChoiceRef.current = "";
+                                confirmedChoiceRef.current = "";
+                                setReloadLinkBlock(null);
+                                setLoadingProducts(false);
+                                setExplicitNone(false);
+                                setOfferLookupStatus("found");
                                 setSelectedVaultOfferId(offer.id);
                                 setSelectedProductId(null);
                                 setSelectedSearchSavedOffer(null);
@@ -2616,7 +3083,31 @@ export default function PostOptimizerPage() {
                             key={product.id}
                             type="button"
                             onClick={() => {
+                              const clickKey = postsProductSyncKey({
+                                source: product.source,
+                                externalId: product.external_id,
+                                platform,
+                              });
+                              if (selectedProductId === product.id && clickKey && confirmedChoiceRef.current === clickKey) {
+                                setOfferLookupStatus("found");
+                                setDestinationMode("product");
+                                return;
+                              }
+                              if (selectedProductId === product.id && clickKey && pendingChoiceKeyRef.current === clickKey) {
+                                setDestinationMode("product");
+                                return;
+                              }
+                              if (selectedProductId === product.id && clickKey && offerLookupStatus === "pending") {
+                                setDestinationMode("product");
+                                return;
+                              }
+                              setReloadLinkBlock(null);
+                              productChoiceSeq.current += 1;
+                              pendingChoiceKeyRef.current = clickKey || "";
+                              fetchingChoiceRef.current = "";
                               setSelectedProductId(product.id);
+                              setExplicitNone(true);
+                              setOfferLookupStatus("pending");
                               setSelectedVaultOfferId(null);
                               setDestinationMode("product");
                             }}
@@ -2845,6 +3336,296 @@ export default function PostOptimizerPage() {
             </p>
           </section>
 
+          <SaveDraftBar
+            key={workspaceEpoch}
+            hook={customHook}
+            caption={caption}
+            body={body}
+            offerId={explicitNone ? null : selectedVaultOfferId || selectedSearchSavedOffer?.id || null}
+            offerSaveBlocked={offerLookupStatus === "pending" || offerLookupStatus === "read_error"}
+            offerSaveMessage={offerLookupStatus === "pending" ? "The product is still being read. Your text is still here." : "The saved product could not be read. Your text is still here."}
+            channel="posts"
+            draftId={openDraftId}
+            clientDraftKey={openDraftKey}
+            expectedVersion={openDraftVersion}
+            savedServerVersion={savedServerVersion}
+            versionConflict={versionConflict}
+            confirmedHook={confirmedDraft.hook}
+            confirmedCaption={confirmedDraft.caption}
+            confirmedBody={confirmedDraft.body}
+            confirmedOfferId={confirmedDraft.offerId}
+            editSessionId={editSessionId}
+            customerEdited={customerEdited}
+            customerChoseHook={customerChoseHook}
+            onSaved={(draft) => {
+              if (accountLockedRef.current) return;
+              setOpenDraftId(draft.id);
+              setOpenDraftKey(draft.client_draft_key);
+              setOpenDraftVersion(draft.version);
+              setSavedServerVersion(draft.version);
+              setVersionConflict(false);
+              setConfirmedDraft({ hook: customHook, caption, body, offerId: explicitNone ? null : selectedVaultOfferId || selectedSearchSavedOffer?.id || null });
+              setReloadLinkBlock(null);
+            }}
+            onDraftIdentity={(draft) => {
+              if (accountLockedRef.current) return;
+              setOpenDraftId(draft.id);
+              setOpenDraftKey(draft.client_draft_key);
+              setOpenDraftVersion(draft.version);
+              setSavedServerVersion(draft.version);
+              setVersionConflict(false);
+            }}
+            onReloadStart={() => {
+              if (openDraftId) setReloadLinkBlock({ session: editSessionId, draftId: openDraftId });
+            }}
+            onReloadDraft={(draft) => {
+              if (accountLockedRef.current) return;
+              if (openDraftIdRef.current && draft.id !== openDraftIdRef.current) return;
+              bumpEditSession();
+              clearActiveSearchChoice();
+              setReloadLinkBlock(null);
+              editorTouchedRef.current = false;
+              setVersionConflict(false);
+              setCustomHook(draft.hook || "");
+              setCaption(draft.caption || "");
+              setBody(draft.body || "");
+              setOpenDraftId(draft.id);
+              setOpenDraftKey(draft.client_draft_key);
+              setOpenDraftVersion(draft.version);
+              setSavedServerVersion(draft.version);
+              setConfirmedDraft({ hook: draft.hook || "", caption: draft.caption || "", body: draft.body || "", offerId: draft.offer_id || null });
+              void applyDraftOffer(draft.offer_id || null, draftLoadSeq.current);
+            }}
+            onConflictVersion={(version) => {
+              setSavedServerVersion(version);
+            }}
+            onCopyConflict={(draft) => {
+              setOpenDraftId(draft.id);
+              setOpenDraftKey(draft.client_draft_key);
+              setSavedServerVersion(draft.version);
+              setVersionConflict(true);
+            }}
+            onNewDraft={() => {
+              bumpEditSession();
+              editorTouchedRef.current = false;
+              setCustomerEdited(false);
+              setCustomerChoseHook(false);
+              setCustomHook("");
+              setCaption("");
+              setBody("");
+              setOpenDraftId(null);
+              setOpenDraftKey(null);
+              setOpenDraftVersion(null);
+              setSavedServerVersion(null);
+              setVersionConflict(false);
+              setConfirmedDraft({ hook: "", caption: "", body: "", offerId: null });
+              setExplicitNone(true);
+              setSelectedVaultOfferId(null);
+              setSelectedSearchSavedOffer(null);
+              setSelectedProductId(null);
+              setOfferLookupStatus("none");
+              setLastSyncedProductKey("");
+              productChoiceSeq.current += 1;
+              productSearchSeq.current += 1;
+              pendingChoiceKeyRef.current = "";
+              fetchingChoiceRef.current = "";
+              confirmedChoiceRef.current = "";
+              setLoadingProducts(false);
+              setLastSyncedProductKey("");
+            }}
+          />
+          {pendingIdea ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="text-xs font-semibold text-yellow-300"
+                onClick={() => {
+                  const userId = editorUserIdRef.current;
+                  const previous = userId
+                    ? readOwnedUnsavedWork({ userId, channel: "posts", read: (key) => sessionStorage.getItem(key) })
+                    : null;
+                  if (userId && previous) {
+                    clearOwnedUnsavedWork({
+                      userId,
+                      channel: "posts",
+                      draftId: previous.draftId,
+                      clientDraftKey: previous.clientDraftKey,
+                      expectedSnapshot: [previous.hook, previous.caption, previous.body, previous.offerId || ""].join("\u0001"),
+                      snapshotOf: (work) => [work.hook, work.caption, work.body, work.offerId || ""].join("\u0001"),
+                      read: (key) => sessionStorage.getItem(key),
+                      remove: (key) => sessionStorage.removeItem(key),
+                      write: (key, value) => sessionStorage.setItem(key, value),
+                    });
+                  }
+                  bumpEditSession();
+                  productChoiceSeq.current += 1;
+                  setOpenDraftId(null);
+                  setOpenDraftKey(null);
+                  setOpenDraftVersion(null);
+                  setSavedServerVersion(null);
+                  setConfirmedDraft({ hook: "", caption: "", body: "", offerId: null });
+                  setCustomHook("");
+                  setCaption("");
+                  setBody(pendingIdea);
+                  setHasGenerated(true);
+                  setCustomerEdited(true);
+                  setExplicitNone(!pendingIdeaOfferId);
+                  setSelectedVaultOfferId(pendingIdeaOfferId);
+                  setSelectedSearchSavedOffer(null);
+                  setSelectedProductId(null);
+                  setOfferLookupStatus(pendingIdeaOfferId ? "pending" : "none");
+                  if (pendingIdeaOfferId) void applyDraftOffer(pendingIdeaOfferId, draftLoadSeq.current);
+                  setPendingIdea(null);
+                  setPendingIdeaOfferId(null);
+                  setOtherLocalKept(false);
+                  setDraftNotice("The new idea is open. The earlier unsaved text was left unused.");
+                }}
+              >
+                Open the new idea
+              </button>
+              <button
+                type="button"
+                className="text-xs font-semibold text-slate-300"
+                onClick={() => {
+                  const userId = editorUserIdRef.current;
+                  const unsaved = userId
+                    ? readOwnedUnsavedWork({ userId, channel: "posts", read: (key) => sessionStorage.getItem(key) })
+                    : null;
+                  if (unsaved && !unsaved.legacyUnknown) {
+                    setCustomHook(unsaved.hook || "");
+                    setCaption(unsaved.caption || "");
+                    setBody(unsaved.body || "");
+                    setHasGenerated(true);
+                    setCustomerEdited(true);
+                    if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+                    if (unsaved.draftId) setOpenDraftId(unsaved.draftId);
+                    if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+                    if (unsaved.offerId) {
+                      setExplicitNone(false);
+                      setSelectedVaultOfferId(unsaved.offerId);
+                      void applyDraftOffer(unsaved.offerId, draftLoadSeq.current);
+                    } else {
+                      setExplicitNone(true);
+                      setSelectedVaultOfferId(null);
+                    }
+                    editorTouchedRef.current = true;
+                  }
+                  setPendingIdea(null);
+                  setPendingIdeaOfferId(null);
+                  setDraftNotice("The earlier unsaved text is open again.");
+                }}
+              >
+                Keep the unsaved text
+              </button>
+            </div>
+          ) : null}
+          {legacyUnsaved ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="text-xs font-semibold text-yellow-300"
+                onClick={() => {
+                  setCustomHook(legacyUnsaved.hook);
+                  setCaption(legacyUnsaved.caption);
+                  setBody(legacyUnsaved.body);
+                  setHasGenerated(true);
+                  setCustomerEdited(true);
+                  if (legacyUnsaved.clientDraftKey) setOpenDraftKey(legacyUnsaved.clientDraftKey);
+                  if (legacyUnsaved.offerId) {
+                    setExplicitNone(false);
+                    setSelectedVaultOfferId(legacyUnsaved.offerId);
+                  }
+                  setLegacyUnsaved(null);
+                  setDraftNotice("The older unsaved text is restored.");
+                }}
+              >
+                Restore older unsaved text
+              </button>
+              <button
+                type="button"
+                className="text-xs font-semibold text-slate-300"
+                onClick={() => {
+                  setLegacyUnsaved(null);
+                  setDraftNotice("The older unsaved text was left unused.");
+                }}
+              >
+                Leave older text unused
+              </button>
+            </div>
+          ) : null}
+          {draftNotice ? <p className="mt-2 text-xs text-slate-300">{draftNotice}</p> : null}
+          {offerLookupStatus === "read_error" ? (
+            <button
+              type="button"
+              className="mt-2 text-xs font-semibold text-yellow-300"
+              onClick={() => {
+                const retryId = selectedVaultOfferId || selectedSearchSavedOffer?.id || null;
+                if (retryId) void applyDraftOffer(retryId, draftLoadSeq.current);
+                else if (selectedProduct) {
+                  productChoiceSeq.current += 1;
+                  pendingChoiceKeyRef.current = "";
+                  confirmedChoiceRef.current = "";
+                  setLastSyncedProductKey("");
+                  setOfferLookupStatus("pending");
+                  void syncSelectedProductToOfferCenter(selectedProduct);
+                }
+              }}
+            >
+              Try reading the product again
+            </button>
+          ) : null}
+          {otherLocalKept ? <p className="mt-2 text-xs text-slate-300">Another draft has unsaved text. That local copy is kept.</p> : null}
+          {versionConflict ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className="text-xs font-semibold text-yellow-300" onClick={() => { setDraftNotice("The local text is still here. The newer saved draft was not replaced."); }}>
+                Keep the local text
+              </button>
+              <button type="button" className="text-xs font-semibold text-slate-300" onClick={() => {
+                const userId = editorUserIdRef.current;
+                if (userId) {
+                  clearOwnedUnsavedWork({
+                    userId,
+                    channel: "posts",
+                    draftId: openDraftId,
+                    clientDraftKey: openDraftKey,
+                    read: (key) => sessionStorage.getItem(key),
+                    remove: (key) => sessionStorage.removeItem(key),
+                    write: (key, value) => sessionStorage.setItem(key, value),
+                  });
+                }
+                setVersionConflict(false);
+                editorTouchedRef.current = false;
+                if (openDraftId) window.location.assign(`/login/dashboard/content-optimizer/posts?draft=${encodeURIComponent(openDraftId)}`);
+              }}>
+                Reload the saved draft
+              </button>
+            </div>
+          ) : null}
+          <MyDraftsList
+            channel="posts"
+            onContinue={(draft) => {
+              if (accountLocked) return;
+              bumpEditSession();
+              clearActiveSearchChoice();
+              setReloadLinkBlock(null);
+              editorTouchedRef.current = false;
+              setOtherLocalKept(false);
+              setVersionConflict(false);
+              setCustomerEdited(true);
+              setCustomerChoseHook(Boolean(draft.hook));
+              setCustomHook(draft.hook || "");
+              setCaption(draft.caption || "");
+              setBody(draft.body || "");
+              setHasGenerated(true);
+              setOpenDraftId(draft.id);
+              setOpenDraftKey(draft.client_draft_key);
+              setOpenDraftVersion(typeof (draft as { version?: number }).version === "number" ? (draft as { version?: number }).version ?? null : null);
+              setSavedServerVersion(typeof (draft as { version?: number }).version === "number" ? (draft as { version?: number }).version ?? null : null);
+              setConfirmedDraft({ hook: draft.hook || "", caption: draft.caption || "", body: draft.body || "", offerId: draft.offer_id || null });
+              void applyDraftOffer(draft.offer_id || null, draftLoadSeq.current);
+            }}
+          />
+
           {hasGenerated && (
             <div className="flex flex-col gap-6 lg:flex-row">
               <div className="min-w-0 flex-1">
@@ -2892,6 +3673,8 @@ export default function PostOptimizerPage() {
                           onClick={() => {
                             setSelectedHookIndex(idx);
                             setCustomHook(hook);
+                            setCustomerChoseHook(true);
+                            setCustomerEdited(true);
                           }}
                           className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
                             customHook ? customHook === hook : selectedHookIndex === idx
@@ -2914,8 +3697,14 @@ export default function PostOptimizerPage() {
 
                     <textarea
                       rows={2}
-                      value={customHook || hookOptions[selectedHookIndex] || ""}
-                      onChange={(e) => setCustomHook(e.target.value)}
+                      disabled={accountLocked}
+                      value={accountLocked ? "" : customHook || hookOptions[selectedHookIndex] || ""}
+                      onChange={(e) => {
+                        if (accountLocked) return;
+                        editorTouchedRef.current = true;
+                        setCustomerEdited(true);
+                        setCustomHook(e.target.value);
+                      }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                     />
                   </div>
@@ -2938,8 +3727,14 @@ export default function PostOptimizerPage() {
 
                     <textarea
                       rows={3}
-                      value={caption}
-                      onChange={(e) => setCaption(e.target.value)}
+                      disabled={accountLocked}
+                      value={accountLocked ? "" : caption}
+                      onChange={(e) => {
+                        if (accountLocked) return;
+                        editorTouchedRef.current = true;
+                        setCustomerEdited(true);
+                        setCaption(e.target.value);
+                      }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                     />
                   </div>
@@ -2962,8 +3757,14 @@ export default function PostOptimizerPage() {
 
                     <textarea
                       rows={7}
-                      value={body}
-                      onChange={(e) => setBody(e.target.value)}
+                      disabled={accountLocked}
+                      value={accountLocked ? "" : body}
+                      onChange={(e) => {
+                        if (accountLocked) return;
+                        editorTouchedRef.current = true;
+                        setCustomerEdited(true);
+                        setBody(e.target.value);
+                      }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                     />
                   </div>
@@ -3496,6 +4297,7 @@ CTA: ${finalCTA || ""}`;
               </aside>
             </div>
           )}
+          </div>
         </div>
       </div>
     </main>

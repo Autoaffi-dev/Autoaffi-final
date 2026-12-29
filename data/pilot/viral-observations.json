@@ -1,0 +1,80 @@
+{
+  "source": "synthetic-pilot-only",
+  "items": [
+    {
+      "id": "pilot-one",
+      "title": "One public clip about a 10-minute home workout",
+      "sourceName": "Synthetic original",
+      "sourceUrl": "https://example.com/pilot/one",
+      "publishedAt": "2026-12-22T08:00:00.000Z",
+      "niche": "home workouts",
+      "audience": "busy parents",
+      "why": "The clip shows one short routine a parent can try at home.",
+      "commentsOpen": true,
+      "deleted": false,
+      "observations": [{ "observedAt": "2026-12-23T08:00:00.000Z", "viewCount": 120 }]
+    },
+    {
+      "id": "pilot-two",
+      "title": "A balcony watering check",
+      "sourceName": "Synthetic original",
+      "sourceUrl": "https://example.com/pilot/two",
+      "publishedAt": "2026-12-21T08:00:00.000Z",
+      "niche": "garden",
+      "audience": "balcony growers",
+      "why": "The original shows one winter watering check.",
+      "commentsOpen": true,
+      "deleted": false,
+      "observations": [
+        { "observedAt": "2026-12-22T08:00:00.000Z", "viewCount": 80 },
+        { "observedAt": "2026-12-23T08:00:00.000Z", "viewCount": 140 }
+      ]
+    },
+    {
+      "id": "pilot-three",
+      "title": "A short booking reminder for salons",
+      "sourceName": "Synthetic original",
+      "sourceUrl": "https://example.com/pilot/three",
+      "publishedAt": "2026-12-20T08:00:00.000Z",
+      "niche": "hair",
+      "audience": "salon owners",
+      "why": "The original shows one reminder text before a visit.",
+      "commentsOpen": false,
+      "deleted": false,
+      "observations": [
+        { "observedAt": "2026-12-21T08:00:00.000Z", "viewCount": 50 },
+        { "observedAt": "2026-12-22T08:00:00.000Z", "viewCount": 70 },
+        { "observedAt": "2026-12-23T08:00:00.000Z", "viewCount": 130, "corrected": true }
+      ]
+    },
+    {
+      "id": "pilot-missing",
+      "title": "A clip with no public count",
+      "sourceName": "Synthetic original",
+      "sourceUrl": "https://example.com/pilot/missing",
+      "publishedAt": "2026-12-22T08:00:00.000Z",
+      "niche": "home workouts",
+      "audience": "busy parents",
+      "why": "The original is visible, but the count is missing.",
+      "commentsOpen": null,
+      "deleted": false,
+      "observations": [{ "observedAt": "2026-12-23T08:00:00.000Z", "viewCount": null }]
+    },
+    {
+      "id": "pilot-deleted",
+      "title": "A removed original",
+      "sourceName": "Synthetic original",
+      "sourceUrl": "https://example.com/pilot/deleted",
+      "publishedAt": "2026-12-18T08:00:00.000Z",
+      "niche": "home workouts",
+      "audience": "busy parents",
+      "why": "This original was removed in the fixture.",
+      "commentsOpen": false,
+      "deleted": true,
+      "observations": [
+        { "observedAt": "2026-12-21T08:00:00.000Z", "viewCount": 40 },
+        { "observedAt": "2026-12-22T08:00:00.000Z", "viewCount": 90 }
+      ]
+    }
+  ]
+}

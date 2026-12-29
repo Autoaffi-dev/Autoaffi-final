@@ -89,13 +89,13 @@ export default function AtAGlance({
           label="Posts Published"
           read={posts}
           href={destinations.posts}
-          note="No publish ledger is connected yet"
+          note="Published posts stay unknown because no publish record is connected yet"
         />
         <Metric
           label="Steps Completed"
           read={steps}
           href={destinations.steps}
-          note="From the checklist saved in this browser"
+          note="From saved offers, connected accounts, and a saved draft"
         />
       </div>
     </div>

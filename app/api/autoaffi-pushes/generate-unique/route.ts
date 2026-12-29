@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { GeneratedPush, PushInput, PushDay } from "@/app/login/dashboard/autoaffi-pushes/types";
 import { generatePush } from "@/lib/autoaffi-pushes/generatePush";
 import { requireUserId } from "@/lib/auth/server";
+import { requireProDashboard } from "@/lib/billing/requireProDashboard";
 
 export const runtime = "nodejs";
 
@@ -98,6 +99,8 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const userId = await requireUserId(req);
+    const plan = await requireProDashboard(req);
+    if (!plan.ok) return plan.response;
     const input = body?.input as PushInput | undefined;
 
     if (!input) {

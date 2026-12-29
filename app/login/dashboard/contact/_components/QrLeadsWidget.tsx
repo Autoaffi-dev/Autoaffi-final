@@ -30,11 +30,8 @@ async function fetchQrLeads(params: {
   q.set("limit", String(params.limit ?? 50));
   if (params.assetId) q.set("asset_id", params.assetId);
 
-  const res = await fetch(`/api/etsy/qr/leads?${q.toString()}`, {
+  const res = await fetch(`/api/etsy/qr/lead?${q.toString()}`, {
     method: "GET",
-    headers: {
-      "x-autoaffi-user-id": params.userId,
-    },
     cache: "no-store",
   });
 
@@ -83,7 +80,8 @@ export default function QrLeadsWidget() {
         });
 
         if (!alive) return;
-        setRows(out.items ?? []);
+        const items = out.items ?? [];
+        setRows(items);
       } catch (e: any) {
         if (!alive) return;
         setErr(e?.message ?? "Unknown error");

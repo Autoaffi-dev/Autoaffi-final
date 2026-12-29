@@ -29,8 +29,6 @@ export default function GrowthPlan({
   onContinueTour,
   onStepNavigate,
 }: GrowthPlanProps) {
-  if (!creatorMode) return null;
-
   const steps = [
     {
       id: 1 as const,
@@ -47,8 +45,8 @@ export default function GrowthPlan({
     {
       id: 3 as const,
       label: "Step 3",
-      title: "Generate your first content",
-      text: "Use Posts Generator to create your first optimized post and unlock smart guidance.",
+      title: "Save your first draft",
+      text: "This step is complete only after a draft is saved in My drafts. Copying, exporting, publishing and sending are separate actions.",
     },
   ];
 
@@ -74,13 +72,15 @@ export default function GrowthPlan({
             </h2>
 
             <p className="mb-4 text-sm text-slate-200">
-              Based on your creator type:{" "}
+              {creatorMode ? "Based on your creator type: " : "Available before a creator path is chosen. "}
               <span className="font-semibold text-emerald-300">
                 {creatorMode === "beginner"
                   ? "Beginner"
                   : creatorMode === "consistent"
                   ? "Consistent Creator"
-                  : "Growth Mode"}
+                  : creatorMode === "growth"
+                  ? "Growth Mode"
+                  : "No path selected"}
               </span>
             </p>
           </div>

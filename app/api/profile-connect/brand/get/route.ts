@@ -29,12 +29,13 @@ export async function GET(req: Request) {
       brand_profile: data || null,
     });
   } catch (e: any) {
+    const unauthorized = e?.message === "UNAUTHORIZED";
     return NextResponse.json(
       {
         ok: false,
-        error: e?.message || "Failed to fetch brand profile",
+        error: unauthorized ? "UNAUTHORIZED" : "BRAND_PROFILE_READ_FAILED",
       },
-      { status: 401 }
+      { status: unauthorized ? 401 : 503 }
     );
   }
 }

@@ -1,0 +1,45 @@
+{
+  "source": "synthetic-pilot-only",
+  "items": [
+    {
+      "id": "pilot-group-parents",
+      "kind": "group",
+      "title": "Synthetic home workout parents",
+      "sourceName": "Synthetic group",
+      "sourceUrl": "https://example.com/pilot/group-parents",
+      "publishedAt": "2026-12-01T08:00:00.000Z",
+      "verifiedAt": "2026-12-20T08:00:00.000Z",
+      "expiresAt": "2027-01-20T08:00:00.000Z",
+      "language": "en",
+      "region": "SE",
+      "niche": "home workouts",
+      "audience": "busy parents",
+      "status": "verified",
+      "why": "A group a parent can ask to join by hand.",
+      "angle": "Read the rules before requesting access.",
+      "rules": "No promotional links in a first post.",
+      "growthClaim": false,
+      "observations": 0
+    },
+    {
+      "id": "pilot-page-unknown",
+      "kind": "page",
+      "title": "Synthetic page with unknown rules",
+      "sourceName": "Synthetic page",
+      "sourceUrl": "https://example.com/pilot/page-unknown",
+      "publishedAt": "2026-12-01T08:00:00.000Z",
+      "verifiedAt": "2026-12-20T08:00:00.000Z",
+      "expiresAt": "2027-01-20T08:00:00.000Z",
+      "language": "unknown",
+      "region": null,
+      "niche": "home workouts",
+      "audience": null,
+      "status": "verified",
+      "why": "A page a customer can follow by hand.",
+      "angle": "Follow only if it fits.",
+      "rules": null,
+      "growthClaim": false,
+      "observations": 0
+    }
+  ]
+}

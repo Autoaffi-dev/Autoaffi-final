@@ -131,6 +131,10 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => null);
+    const editorUserId = typeof body?.editorUserId === "string" ? body.editorUserId.trim() : "";
+    if (editorUserId && editorUserId !== userId) {
+      return jsonNoStore({ ok: false, error: "EDITOR_SESSION_MISMATCH" }, 409);
+    }
     void body?.userId;
     void body?.pid;
     void body?.cj_pid;

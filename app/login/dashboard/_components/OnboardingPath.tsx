@@ -22,8 +22,8 @@ export default function OnboardingPath({
         </h2>
 
         <p className="text-slate-300 text-sm mb-5 text-center leading-relaxed">
-          This sets the structure of your dashboard and how I guide you. 
-          Nothing is permanent — you can switch anytime inside settings.
+          This sets the structure of your dashboard and how I guide you.
+          You can change niche later in Settings. The starting path is stored in this browser.
         </p>
 
         <div className="space-y-3">

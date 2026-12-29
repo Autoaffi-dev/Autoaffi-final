@@ -266,8 +266,7 @@ export async function GET(req: Request) {
     return NextResponse.json(
       {
         ok: false,
-        debugUserId: userId,
-        error: error.message,
+        error: "LEAD_READ_FAILED",
       },
       { status: 500 }
     );

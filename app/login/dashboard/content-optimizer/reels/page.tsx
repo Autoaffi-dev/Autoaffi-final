@@ -1,6 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
+import SharedIdeaNote from "../../_components/SharedIdeaNote";
+import SaveDraftBar from "../../_components/SaveDraftBar";
+import MyDraftsList from "../../_components/MyDraftsList";
+import { lookupOwnedOffer } from "@/lib/dashboard/offerLookup";
+import { offerIdForSave, type OfferLookupStatus } from "@/lib/dashboard/offerSaveState";
+import { clearOwnedUnsavedWork, listOwnedUnsavedWork, localWorkMatchesOpenDraft, readLegacyUnsavedWork, readOwnedUnsavedWork, readOwnedUnsavedWorkForDraft, readSessionUserId, rememberUnsavedOwner } from "@/lib/dashboard/unsavedWork";
+import { workspaceAccountState } from "@/lib/dashboard/editorSession";
 
 // ---------------------------------------------------
 // IMPORTS
@@ -359,6 +366,289 @@ function buildResolvedSelectedOffer(params: {
 export default function Page() {
   const [mode, setMode] = useState<"auto" | "guided" | "manual">("auto");
   const [guidedText, setGuidedText] = useState("");
+  const [openDraftId, setOpenDraftId] = useState<string | null>(null);
+  const [openDraftKey, setOpenDraftKey] = useState<string | null>(null);
+  const [openDraftVersion, setOpenDraftVersion] = useState<number | null>(null);
+  const [draftNotice, setDraftNotice] = useState("");
+  const editorTouchedRef = React.useRef(false);
+  const draftLoadSeq = React.useRef(0);
+  const [editSessionId, setEditSessionId] = React.useState("reels-edit-start");
+  const [customerEdited, setCustomerEdited] = React.useState(false);
+  const [legacyUnsaved, setLegacyUnsaved] = React.useState<{ body: string; offerId: string | null; clientDraftKey: string | null } | null>(null);
+  const [intendedOfferId, setIntendedOfferId] = React.useState<string | null>(null);
+  const [offerLookupStatus, setOfferLookupStatus] = React.useState<OfferLookupStatus>("none");
+  const [accountLocked, setAccountLocked] = React.useState(false);
+  const [workspaceEpoch, setWorkspaceEpoch] = React.useState(0);
+  const [otherLocalKept, setOtherLocalKept] = React.useState(false);
+  const [versionConflict, setVersionConflict] = React.useState(false);
+  const [savedServerVersion, setSavedServerVersion] = React.useState<number | null>(null);
+  const [confirmedDraft, setConfirmedDraft] = React.useState({ hook: "", caption: "", body: "", offerId: null as string | null });
+  const editorUserIdRef = React.useRef<string | null>(null);
+  const productChoiceSeq = React.useRef(0);
+  const sessionCheckSeq = React.useRef(0);
+  const productSearchSeq = React.useRef(0);
+  const funnelLoadSeq = React.useRef(0);
+  const pendingReelChoiceRef = React.useRef("");
+  const fetchingReelChoiceRef = React.useRef("");
+  const confirmedReelChoiceRef = React.useRef("");
+  const openDraftIdRef = React.useRef<string | null>(null);
+  const accountLockedRef = React.useRef(false);
+  accountLockedRef.current = accountLocked;
+  const intendedOfferIdRef = React.useRef<string | null>(null);
+  openDraftIdRef.current = openDraftId;
+  intendedOfferIdRef.current = intendedOfferId;
+
+  async function startOwnWorkspace() {
+    const sessionUserId = await readSessionUserId();
+    if (!sessionUserId) {
+      setAccountLocked(true);
+      return;
+    }
+    editorUserIdRef.current = sessionUserId;
+    bumpEditSession();
+    editorTouchedRef.current = false;
+    setCustomerEdited(false);
+    setGuidedText("");
+    setOpenDraftId(null);
+    setOpenDraftKey(null);
+    setOpenDraftVersion(null);
+    setSelectedSearchSavedOffer(null);
+    setIntendedOfferId(null);
+    setOfferLookupStatus("none");
+    setLegacyUnsaved(null);
+    setOtherLocalKept(false);
+    setVersionConflict(false);
+    setSavedServerVersion(null);
+    setConfirmedDraft({ hook: "", caption: "", body: "", offerId: null });
+    setManualProductSearch("");
+    setCurrentProducts([]);
+    setSelectedProduct(null);
+    setAffiliateLink(null);
+    setMissingAffiliateWarning(false);
+    setSelectedProductResolvedLink("");
+    setSelectedProductSubId("");
+    setLastSyncedProductKey("");
+    pendingReelChoiceRef.current = "";
+    fetchingReelChoiceRef.current = "";
+    confirmedReelChoiceRef.current = "";
+    setImageFiles([]);
+    setVideoFiles([]);
+    setFileFieldEpoch((value) => value + 1);
+    setLetAutoPickImages(false);
+    setSelectedFunnelId(null);
+    setSavedFunnels([]);
+    setFunnelUrl("");
+    setRecurringPlatform("");
+    setRecurringSubID("");
+    setResult(null);
+    setRecommendedTitle(null);
+    setRecommendedCaption(null);
+    setRecommendedHashtags([]);
+    setRecommendedCTA(null);
+    setCtaIdeas([]);
+    setOfferMeta(null);
+    productChoiceSeq.current += 1;
+    productSearchSeq.current += 1;
+    void loadSavedFunnelsForAccount();
+    const unsaved = readOwnedUnsavedWork({
+      userId: sessionUserId,
+      channel: "reels",
+      read: (key) => sessionStorage.getItem(key),
+    });
+    if (unsaved && !unsaved.legacyUnknown) {
+      setGuidedText(unsaved.body || unsaved.hook || "");
+      setCustomerEdited(true);
+      if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+      if (unsaved.draftId) setOpenDraftId(unsaved.draftId);
+      if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+      void applyReelOffer(unsaved.offerId, draftLoadSeq.current);
+      editorTouchedRef.current = true;
+    }
+    setAccountLocked(false);
+    setWorkspaceEpoch((value) => value + 1);
+    setDraftNotice("This account's editor is open. The previous account's text was left unused.");
+  }
+
+  function bumpEditSession() {
+    draftLoadSeq.current += 1;
+    setEditSessionId(`reels-edit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  }
+
+  async function applyReelOffer(offerId: string | null, seq: number) {
+    if (seq !== draftLoadSeq.current) return;
+    setIntendedOfferId(offerId);
+    if (!offerId) {
+      setOfferLookupStatus("none");
+      setSelectedSearchSavedOffer(null);
+      return;
+    }
+    setOfferLookupStatus("pending");
+    const lookup = await lookupOwnedOffer({ offerId, channel: "reels" });
+    if (seq !== draftLoadSeq.current) return;
+    if (lookup.status === "found") {
+      setSelectedSearchSavedOffer(lookup.offer);
+      setOfferLookupStatus("found");
+      return;
+    }
+    setOfferLookupStatus(lookup.status);
+    if (lookup.status === "read_error" || lookup.status === "unauthorized") {
+      setDraftNotice("The saved product could not be read. The text is still here.");
+      return;
+    }
+    setSelectedSearchSavedOffer(null);
+    if (lookup.status === "cj_blocked") {
+      setDraftNotice("CJ offers stay blocked in Reels. The text is still here.");
+      return;
+    }
+    setDraftNotice("The saved product is not available in Reels. The text is still here.");
+  }
+
+  React.useEffect(() => {
+    const draftId = new URLSearchParams(window.location.search).get("draft");
+    const onFocus = () => {
+      const request = sessionCheckSeq.current + 1;
+      sessionCheckSeq.current = request;
+      void readSessionUserId().then((sessionUserId) => {
+        if (request !== sessionCheckSeq.current) return;
+        const locked = workspaceAccountState({ editorUserId: editorUserIdRef.current, sessionUserId }) !== "ready";
+        if (locked) draftLoadSeq.current += 1;
+        setAccountLocked(locked);
+      });
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    void (async () => {
+      const request = sessionCheckSeq.current + 1;
+      sessionCheckSeq.current = request;
+      const userId = await readSessionUserId();
+      if (request !== sessionCheckSeq.current) return;
+      if (userId) {
+        editorUserIdRef.current = userId;
+        const sessionUserId = await readSessionUserId();
+        if (request !== sessionCheckSeq.current) return;
+        setAccountLocked(workspaceAccountState({ editorUserId: userId, sessionUserId }) !== "ready");
+        rememberUnsavedOwner(userId, (key, value) => sessionStorage.setItem(key, value), (key) => sessionStorage.getItem(key));
+      }
+      const unsaved = userId
+        ? (draftId
+          ? readOwnedUnsavedWorkForDraft({ userId, channel: "reels", draftId, read: (key) => sessionStorage.getItem(key) })
+          : readOwnedUnsavedWork({ userId, channel: "reels", read: (key) => sessionStorage.getItem(key) }))
+        : null;
+      const legacy = userId && !unsaved
+        ? readLegacyUnsavedWork({ userId, channel: "reels", read: (key) => sessionStorage.getItem(key) })
+        : null;
+      if (legacy?.legacyUnknown || unsaved?.legacyUnknown) {
+        const older = legacy?.legacyUnknown ? legacy : unsaved;
+        if (older) {
+          setLegacyUnsaved({
+            body: older.body || older.hook || "",
+            offerId: older.offerId,
+            clientDraftKey: older.clientDraftKey,
+          });
+          setDraftNotice("Older unsaved text was found. Choose whether to restore it. Nothing was replaced.");
+        }
+      }
+      if (!draftId) {
+        if (unsaved && !unsaved.legacyUnknown && !editorTouchedRef.current) {
+          setGuidedText(unsaved.body || unsaved.hook || "");
+          setCustomerEdited(true);
+          if (unsaved.clientDraftKey) setOpenDraftKey(unsaved.clientDraftKey);
+          if (unsaved.draftId) setOpenDraftId(unsaved.draftId);
+          if (typeof unsaved.version === "number") setOpenDraftVersion(unsaved.version);
+          void applyReelOffer(unsaved.offerId, draftLoadSeq.current);
+        }
+        return;
+      }
+      const seq = draftLoadSeq.current + 1;
+      draftLoadSeq.current = seq;
+      try {
+        const res = await fetch(`/api/dashboard/content-drafts?id=${encodeURIComponent(draftId)}`, { cache: "no-store" });
+        const payload = await res.json();
+        if (seq !== draftLoadSeq.current) return;
+        const liveUserId = await readSessionUserId();
+        if (workspaceAccountState({ editorUserId: editorUserIdRef.current, sessionUserId: liveUserId }) !== "ready") return;
+        const draft = Array.isArray(payload?.drafts) ? payload.drafts[0] : null;
+        const matches = Boolean(unsaved && !unsaved.legacyUnknown && draft && localWorkMatchesOpenDraft({
+          storedDraftId: unsaved.draftId,
+          storedClientDraftKey: unsaved.clientDraftKey,
+          openDraftId: draft.id || draftId,
+          openClientDraftKey: draft.client_draft_key || null,
+        }));
+        const otherCopies = userId
+          ? listOwnedUnsavedWork({ userId, channel: "reels", read: (key) => sessionStorage.getItem(key) }).filter((item) => !localWorkMatchesOpenDraft({
+              storedDraftId: item.draftId,
+              storedClientDraftKey: item.clientDraftKey,
+              openDraftId: draft?.id || draftId,
+              openClientDraftKey: draft?.client_draft_key || null,
+            }))
+          : [];
+        if ((unsaved && !unsaved.legacyUnknown && !matches) || otherCopies.length) {
+          setOtherLocalKept(true);
+          setDraftNotice("Another draft has unsaved text. That local copy is kept.");
+        }
+        if (draft) {
+          setConfirmedDraft({
+            hook: draft.body || draft.hook || "",
+            caption: "",
+            body: draft.body || draft.hook || "",
+            offerId: draft.offer_id || null,
+          });
+          setSavedServerVersion(typeof draft.version === "number" ? draft.version : null);
+        }
+        if (matches && unsaved && draft && typeof unsaved.version === "number" && typeof draft.version === "number" && unsaved.version < draft.version) {
+          setVersionConflict(true);
+          setGuidedText(unsaved.body || unsaved.hook || "");
+          setCustomerEdited(true);
+          setOpenDraftId(draft.id || draftId);
+          setOpenDraftKey(unsaved.clientDraftKey || draft.client_draft_key || null);
+          setOpenDraftVersion(unsaved.version);
+          void applyReelOffer(unsaved.offerId, seq);
+          setDraftNotice("The saved draft is newer than the local copy. Choose which text to keep.");
+          editorTouchedRef.current = true;
+          return;
+        }
+        if (matches && unsaved && draft) {
+          setGuidedText(unsaved.body || unsaved.hook || "");
+          setCustomerEdited(true);
+          setOpenDraftId(draft.id || null);
+          setOpenDraftKey(unsaved.clientDraftKey || draft.client_draft_key || null);
+          setOpenDraftVersion(typeof unsaved.version === "number" ? unsaved.version : (typeof draft.version === "number" ? draft.version : null));
+          void applyReelOffer(unsaved.offerId, seq);
+          setDraftNotice("Your newer unsaved text is open. The saved draft was not replaced.");
+          editorTouchedRef.current = true;
+          return;
+        }
+        if (editorTouchedRef.current) return;
+        if (!draft) {
+          setDraftNotice("This draft could not be read. Your current text is unchanged.");
+          return;
+        }
+        if (draft.channel !== "reels") {
+          setDraftNotice("This draft belongs to the Posts editor.");
+          return;
+        }
+        setGuidedText(draft.body || draft.hook || "");
+        setCustomerEdited(true);
+        setOpenDraftId(draft.id || null);
+        setOpenDraftKey(draft.client_draft_key || null);
+        setOpenDraftVersion(typeof draft.version === "number" ? draft.version : null);
+        setSavedServerVersion(typeof draft.version === "number" ? draft.version : null);
+        setConfirmedDraft({
+          hook: draft.hook || "",
+          caption: draft.caption || "",
+          body: draft.body || draft.hook || "",
+          offerId: draft.offer_id || null,
+        });
+        void applyReelOffer(draft.offer_id || null, seq);
+      } catch {
+        setDraftNotice("This draft could not be read. Your current text is unchanged.");
+      }
+    })();
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
 
   const [mediaType, setMediaType] = useState<"mixed" | "video" | "stills">(
     "video"
@@ -510,12 +800,30 @@ export default function Page() {
         product.external_id ?? product.externalId ?? ""
       }`;
 
-      if (lastSyncedProductKey === syncKey && selectedProductResolvedLink) {
+      if (confirmedReelChoiceRef.current === syncKey && lastSyncedProductKey === syncKey && selectedProductResolvedLink) {
+        const liveConfirmed = await readSessionUserId();
+        if (liveConfirmed && liveConfirmed === editorUserIdRef.current) return;
+      }
+      if (fetchingReelChoiceRef.current === syncKey) return;
+
+      const choiceSeq = productChoiceSeq.current;
+      const draftSeq = draftLoadSeq.current;
+      pendingReelChoiceRef.current = syncKey;
+      fetchingReelChoiceRef.current = syncKey;
+      setOfferLookupStatus("pending");
+      const liveBefore = await readSessionUserId();
+      if (!liveBefore || liveBefore !== editorUserIdRef.current) {
+        if (pendingReelChoiceRef.current === syncKey) pendingReelChoiceRef.current = "";
         return;
       }
-
       try {
         setSavingSelectedProduct(true);
+
+        const liveAccount = await readSessionUserId();
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current || !liveAccount || liveAccount !== editorUserIdRef.current) {
+          if (pendingReelChoiceRef.current === syncKey) pendingReelChoiceRef.current = "";
+          return;
+        }
 
         const res = await fetch("/api/offers/select", {
           method: "POST",
@@ -523,6 +831,7 @@ export default function Page() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
+            editorUserId: editorUserIdRef.current,
             item: {
               id: product.id ?? undefined,
               source: product.source ?? product.platform ?? "",
@@ -564,10 +873,18 @@ export default function Page() {
           selectedSearchSavedOffer: savedOffer,
         });
 
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current) {
+          if (pendingReelChoiceRef.current === syncKey) pendingReelChoiceRef.current = "";
+          return;
+        }
         setSelectedSearchSavedOffer(savedOffer);
+        setIntendedOfferId(savedOffer?.id || null);
+        setOfferLookupStatus(savedOffer?.id ? "found" : "none");
         setSelectedProductResolvedLink(displayLink || "");
         setSelectedProductSubId(preferredSubId || "");
         setLastSyncedProductKey(syncKey);
+        confirmedReelChoiceRef.current = syncKey;
+        if (pendingReelChoiceRef.current === syncKey) pendingReelChoiceRef.current = "";
 
         if (displayLink) {
           setAffiliateLink(displayLink);
@@ -578,14 +895,19 @@ export default function Page() {
         }
 
       } catch (error) {
+        if (pendingReelChoiceRef.current === syncKey) pendingReelChoiceRef.current = "";
+        if (choiceSeq !== productChoiceSeq.current || draftSeq !== draftLoadSeq.current) return;
         console.error("[REELS] syncSelectedProductForReels error:", error);
         setSelectedSearchSavedOffer(null);
         setLastSyncedProductKey("");
+        confirmedReelChoiceRef.current = "";
         setSelectedProductResolvedLink("");
         setSelectedProductSubId("");
         setAffiliateLink(null);
         setMissingAffiliateWarning(true);
+        setOfferLookupStatus("read_error");
       } finally {
+        if (choiceSeq === productChoiceSeq.current && fetchingReelChoiceRef.current === syncKey) fetchingReelChoiceRef.current = "";
         setSavingSelectedProduct(false);
       }
     },
@@ -599,6 +921,10 @@ export default function Page() {
       if (offerMode !== "product") return;
 
       const q = buildProductQuery().trim();
+      const searchSeq = productSearchSeq.current + 1;
+      productSearchSeq.current = searchSeq;
+      const searchAccount = editorUserIdRef.current;
+      const searchDraftSeq = draftLoadSeq.current;
       if (!q) {
         if (!isMounted) return;
         setCurrentProducts([]);
@@ -623,6 +949,8 @@ export default function Page() {
         });
 
         const data = await res.json().catch(() => null);
+        const liveAccount = await readSessionUserId();
+        if (!isMounted || searchSeq !== productSearchSeq.current || searchDraftSeq !== draftLoadSeq.current || (searchAccount && liveAccount !== searchAccount)) return;
 
         if (!res.ok) {
           console.error("[REELS] /api/products/search failed", res.status, data);
@@ -642,6 +970,7 @@ export default function Page() {
         setCurrentProducts(normalizedResults);
 
         setSelectedProduct((prev: any) => {
+          if (openDraftIdRef.current || intendedOfferIdRef.current) return prev;
           const firstUsable = firstUsableProductForGeneration(normalizedResults);
 
           if (!prev) return firstUsable;
@@ -653,10 +982,10 @@ export default function Page() {
         });
       } catch (err) {
         console.error("[REELS] loadProducts crash", err);
-        if (!isMounted) return;
+        if (!isMounted || searchSeq !== productSearchSeq.current) return;
         setCurrentProducts([]);
       } finally {
-        if (isMounted) {
+        if (isMounted && searchSeq === productSearchSeq.current) {
           setIsLoadingProducts(false);
         }
       }
@@ -689,6 +1018,12 @@ export default function Page() {
         return;
       }
 
+      const syncKey = `${product.id}::${product.source ?? ""}::${product.external_id ?? product.externalId ?? ""}`;
+      if (pendingReelChoiceRef.current === syncKey || fetchingReelChoiceRef.current === syncKey) return;
+      productChoiceSeq.current += 1;
+      pendingReelChoiceRef.current = syncKey;
+      fetchingReelChoiceRef.current = "";
+      confirmedReelChoiceRef.current = "";
       setSelectedProduct(product);
       await syncSelectedProductForReels(product);
     },
@@ -723,56 +1058,50 @@ export default function Page() {
     setOfferMeta(resolvedOfferMeta);
   }, [resolvedOfferMeta]);
 
-  React.useEffect(() => {
-    let isMounted = true;
+  async function loadSavedFunnelsForAccount() {
+    const funnelSeq = funnelLoadSeq.current + 1;
+    funnelLoadSeq.current = funnelSeq;
+    const funnelAccount = editorUserIdRef.current;
+    try {
+      const res = await fetch("/api/user-funnels", {
+        method: "GET",
+        cache: "no-store",
+      });
+      const liveAccount = await readSessionUserId();
+      if (funnelSeq !== funnelLoadSeq.current || (funnelAccount && liveAccount !== funnelAccount)) return;
 
-    const loadSavedFunnels = async () => {
-      try {
-        const res = await fetch("/api/user-funnels", {
-          method: "GET",
-          cache: "no-store",
-        });
-
-        if (!res.ok) {
-          if (isMounted) {
-            setSavedFunnels([]);
-            setSelectedFunnelId(null);
-          }
-          return;
-        }
-
-        const json = await res.json().catch(() => null);
-        const rows = Array.isArray(json?.funnels) ? json.funnels : [];
-        const mapped = rows
-          .map((row: any) => ({
-            id: String(row?.id || ""),
-            name: String(row?.name || "").trim(),
-            funnel_url: String(row?.funnel_url || ""),
-          }))
-          .filter((row: { id: string }) => row.id);
-
-        if (!isMounted) return;
-
-        setSavedFunnels(mapped);
-        setSelectedFunnelId((prev) =>
-          prev && mapped.some((row: { id: string }) => row.id === prev)
-            ? prev
-            : null
-        );
-      } catch (err) {
-        console.error("[REELS] /api/user-funnels failed", err);
-        if (isMounted) {
-          setSavedFunnels([]);
-          setSelectedFunnelId(null);
-        }
+      if (!res.ok) {
+        setSavedFunnels([]);
+        setSelectedFunnelId(null);
+        return;
       }
-    };
 
-    loadSavedFunnels();
+      const json = await res.json().catch(() => null);
+      const rows = Array.isArray(json?.funnels) ? json.funnels : [];
+      const mapped = rows
+        .map((row: any) => ({
+          id: String(row?.id || ""),
+          name: String(row?.name || "").trim(),
+          funnel_url: String(row?.funnel_url || ""),
+        }))
+        .filter((row: { id: string }) => row.id);
 
-    return () => {
-      isMounted = false;
-    };
+      setSavedFunnels(mapped);
+      setSelectedFunnelId((prev) =>
+        prev && mapped.some((row: { id: string }) => row.id === prev)
+          ? prev
+          : null
+      );
+    } catch (err) {
+      if (funnelSeq !== funnelLoadSeq.current) return;
+      console.error("[REELS] /api/user-funnels failed", err);
+      setSavedFunnels([]);
+      setSelectedFunnelId(null);
+    }
+  }
+
+  React.useEffect(() => {
+    void loadSavedFunnelsForAccount();
   }, []);
 
   function handleSelectSavedFunnel(funnel: {
@@ -880,6 +1209,7 @@ export default function Page() {
 
   const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [videoFiles, setVideoFiles] = useState<File[]>([]);
+  const [fileFieldEpoch, setFileFieldEpoch] = useState(0);
   const [letAutoPickImages, setLetAutoPickImages] = useState(false);
 
   const [result, setResult] = useState<any>(null);
@@ -1465,6 +1795,218 @@ export default function Page() {
 
   return (
     <div className="p-10 space-y-16">
+      <SharedIdeaNote surface="reels" />
+      {accountLocked ? (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 text-sm">
+          <p className="text-slate-300">This editor belongs to the account that opened it. The previous text is hidden.</p>
+          <button type="button" className="mt-3 rounded-full bg-yellow-400 px-4 py-2 text-sm font-semibold text-slate-900" onClick={() => void startOwnWorkspace()}>
+            Start this account&apos;s editor
+          </button>
+        </section>
+      ) : null}
+      <div className={accountLocked ? "hidden" : undefined} aria-hidden={accountLocked}>
+      <SaveDraftBar
+        key={workspaceEpoch}
+        hook={guidedText}
+        caption=""
+        body={guidedText}
+        offerId={(() => {
+          const decision = offerIdForSave({
+            intendedOfferId,
+            loadedOfferId: selectedSearchSavedOffer && String(selectedSearchSavedOffer.source || "").toLowerCase() !== "cj" ? selectedSearchSavedOffer.id : null,
+            lookupStatus: offerLookupStatus,
+          });
+          return decision.ok ? decision.offerId : intendedOfferId;
+        })()}
+        offerSaveBlocked={!offerIdForSave({
+          intendedOfferId,
+          loadedOfferId: selectedSearchSavedOffer && String(selectedSearchSavedOffer.source || "").toLowerCase() !== "cj" ? selectedSearchSavedOffer.id : null,
+          lookupStatus: offerLookupStatus,
+        }).ok}
+        offerSaveMessage={offerLookupStatus === "pending" ? "The product is still being read. Your text is still here." : "The saved product could not be read. Your text is still here."}
+        channel="reels"
+        draftId={openDraftId}
+        clientDraftKey={openDraftKey}
+        expectedVersion={openDraftVersion}
+        savedServerVersion={savedServerVersion}
+        versionConflict={versionConflict}
+        confirmedHook={confirmedDraft.hook}
+        confirmedCaption={confirmedDraft.caption}
+        confirmedBody={confirmedDraft.body}
+        confirmedOfferId={confirmedDraft.offerId}
+        editSessionId={editSessionId}
+        customerEdited={customerEdited}
+        customerChoseHook={customerEdited}
+        onSaved={(draft) => {
+          if (accountLockedRef.current) return;
+          setOpenDraftId(draft.id);
+          setOpenDraftKey(draft.client_draft_key);
+          setOpenDraftVersion(draft.version);
+          setSavedServerVersion(draft.version);
+          setVersionConflict(false);
+          setConfirmedDraft({ hook: guidedText, caption: "", body: guidedText, offerId: intendedOfferId });
+        }}
+        onDraftIdentity={(draft) => {
+          if (accountLockedRef.current) return;
+          setOpenDraftId(draft.id);
+          setOpenDraftKey(draft.client_draft_key);
+          setOpenDraftVersion(draft.version);
+          setSavedServerVersion(draft.version);
+          setVersionConflict(false);
+        }}
+        onReloadDraft={(draft) => {
+          if (accountLockedRef.current) return;
+          if (openDraftIdRef.current && draft.id !== openDraftIdRef.current) return;
+          bumpEditSession();
+          editorTouchedRef.current = false;
+          setVersionConflict(false);
+          setGuidedText(draft.body || draft.hook || "");
+          setOpenDraftId(draft.id);
+          setOpenDraftKey(draft.client_draft_key);
+          setOpenDraftVersion(draft.version);
+          setSavedServerVersion(draft.version);
+          setConfirmedDraft({ hook: draft.body || draft.hook || "", caption: "", body: draft.body || draft.hook || "", offerId: draft.offer_id || null });
+          void applyReelOffer(draft.offer_id || null, draftLoadSeq.current);
+        }}
+        onConflictVersion={(version) => {
+          setSavedServerVersion(version);
+        }}
+        onCopyConflict={(draft) => {
+          setOpenDraftId(draft.id);
+          setOpenDraftKey(draft.client_draft_key);
+          setSavedServerVersion(draft.version);
+          setVersionConflict(true);
+        }}
+        onNewDraft={() => {
+          bumpEditSession();
+          productChoiceSeq.current += 1;
+          productSearchSeq.current += 1;
+          editorTouchedRef.current = false;
+          setCustomerEdited(false);
+          setGuidedText("");
+          setOpenDraftId(null);
+          setOpenDraftKey(null);
+          setOpenDraftVersion(null);
+          setSavedServerVersion(null);
+          setVersionConflict(false);
+          setConfirmedDraft({ hook: "", caption: "", body: "", offerId: null });
+          setSelectedProduct(null);
+          setSelectedSearchSavedOffer(null);
+          setIntendedOfferId(null);
+          setOfferLookupStatus("none");
+          setSelectedProductResolvedLink("");
+          setSelectedProductSubId("");
+          setLastSyncedProductKey("");
+          setAffiliateLink(null);
+          pendingReelChoiceRef.current = "";
+          fetchingReelChoiceRef.current = "";
+          confirmedReelChoiceRef.current = "";
+        }}
+      />
+      {legacyUnsaved ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="text-xs font-semibold text-yellow-300"
+            onClick={() => {
+              setGuidedText(legacyUnsaved.body);
+              setCustomerEdited(true);
+              if (legacyUnsaved.clientDraftKey) setOpenDraftKey(legacyUnsaved.clientDraftKey);
+              void applyReelOffer(legacyUnsaved.offerId, draftLoadSeq.current);
+              setLegacyUnsaved(null);
+              setDraftNotice("The older unsaved text is restored.");
+            }}
+          >
+            Restore older unsaved text
+          </button>
+          <button
+            type="button"
+            className="text-xs font-semibold text-slate-300"
+            onClick={() => {
+              setLegacyUnsaved(null);
+              setDraftNotice("The older unsaved text was left unused.");
+            }}
+          >
+            Leave older text unused
+          </button>
+        </div>
+      ) : null}
+      {draftNotice ? <p className="text-xs text-slate-300">{draftNotice}</p> : null}
+      {otherLocalKept ? <p className="text-xs text-slate-300">Another draft has unsaved text. That local copy is kept.</p> : null}
+      {versionConflict ? (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="text-xs font-semibold text-yellow-300" onClick={() => { setDraftNotice("The local text is still here. The newer saved draft was not replaced."); }}>
+            Keep the local text
+          </button>
+          <button type="button" className="text-xs font-semibold text-slate-300" onClick={() => {
+            const userId = editorUserIdRef.current;
+            if (userId) {
+              clearOwnedUnsavedWork({
+                userId,
+                channel: "reels",
+                draftId: openDraftId,
+                clientDraftKey: openDraftKey,
+                read: (key) => sessionStorage.getItem(key),
+                remove: (key) => sessionStorage.removeItem(key),
+                write: (key, value) => sessionStorage.setItem(key, value),
+              });
+            }
+            setVersionConflict(false);
+            editorTouchedRef.current = false;
+            if (openDraftId) window.location.assign(`/login/dashboard/content-optimizer/reels?draft=${encodeURIComponent(openDraftId)}`);
+          }}>
+            Reload the saved draft
+          </button>
+        </div>
+      ) : null}
+      {offerLookupStatus === "read_error" ? (
+        <button
+          type="button"
+          className="text-xs font-semibold text-yellow-300"
+          onClick={() => {
+            if (selectedProduct) {
+              productChoiceSeq.current += 1;
+              pendingReelChoiceRef.current = "";
+              fetchingReelChoiceRef.current = "";
+              confirmedReelChoiceRef.current = "";
+              setLastSyncedProductKey("");
+              setOfferLookupStatus("pending");
+              void syncSelectedProductForReels(selectedProduct);
+              return;
+            }
+            if (intendedOfferId) void applyReelOffer(intendedOfferId, draftLoadSeq.current);
+          }}
+        >
+          Try reading the product again
+        </button>
+      ) : null}
+      <MyDraftsList
+        channel="reels"
+        onContinue={(draft) => {
+          if (accountLocked) return;
+          bumpEditSession();
+          editorTouchedRef.current = false;
+          setOtherLocalKept(false);
+          setVersionConflict(false);
+          productChoiceSeq.current += 1;
+          pendingReelChoiceRef.current = "";
+          fetchingReelChoiceRef.current = "";
+          confirmedReelChoiceRef.current = "";
+          setLastSyncedProductKey("");
+          setSelectedProductResolvedLink("");
+          setSelectedProductSubId("");
+          setAffiliateLink(null);
+          setSelectedProduct(null);
+          setCustomerEdited(true);
+          setGuidedText(draft.body || draft.hook || "");
+          setOpenDraftId(draft.id);
+          setOpenDraftKey(draft.client_draft_key);
+          setOpenDraftVersion(typeof (draft as { version?: number }).version === "number" ? (draft as { version?: number }).version ?? null : null);
+          setSavedServerVersion(typeof (draft as { version?: number }).version === "number" ? (draft as { version?: number }).version ?? null : null);
+          setConfirmedDraft({ hook: draft.body || draft.hook || "", caption: "", body: draft.body || draft.hook || "", offerId: draft.offer_id || null });
+          void applyReelOffer(draft.offer_id || null, draftLoadSeq.current);
+        }}
+      />
       <section className="text-center space-y-6">
         <h1 className="text-4xl font-bold text-emerald-300">
           Autoaffi VX — World Class Reel Engine
@@ -1502,11 +2044,20 @@ export default function Page() {
       </div>
 
       {mode === "guided" && (
-        <GuidedPanel guidedText={guidedText} setGuidedText={setGuidedText} />
+        <GuidedPanel
+          guidedText={accountLocked ? "" : guidedText}
+          setGuidedText={(value) => {
+            if (accountLocked) return;
+            editorTouchedRef.current = true;
+            setCustomerEdited(true);
+            setGuidedText(value);
+          }}
+        />
       )}
 
       {mode === "manual" && (
         <ManualPremiumPanel
+          fileFieldEpoch={fileFieldEpoch}
           imageFiles={imageFiles}
           setImageFiles={setImageFiles}
           videoFiles={videoFiles}
@@ -1560,6 +2111,7 @@ export default function Page() {
 
       {offerMode === "product" &&
         selectedProductResolvedLink &&
+        confirmedReelChoiceRef.current &&
         !savingSelectedProduct && (
           <div className="text-sm text-emerald-300">
             Verified Autoaffi tracking active.
@@ -1569,9 +2121,11 @@ export default function Page() {
       {offerMeta && (
         <OfferMetaPanel
           offerMeta={offerMeta}
-          onCopyLink={() =>
-            navigator.clipboard.writeText(offerMeta.affiliateUrl || "")
-          }
+          onCopyLink={() => {
+            const confirmed = offerMode !== "product" || (confirmedReelChoiceRef.current && selectedProductResolvedLink && offerMeta.affiliateUrl === selectedProductResolvedLink);
+            if (!confirmed) return;
+            void navigator.clipboard.writeText(offerMeta.affiliateUrl || "");
+          }}
         />
       )}
 
@@ -1721,6 +2275,7 @@ export default function Page() {
           />
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -177,14 +177,7 @@ Frequently Asked Questions
 🕓 When will my commissions be paid?
 </p>
 <p className="text-slate-400">
-Commissions are paid on the 25th of each month for the
-previous period, provided your payment details are up to date in{" "}
-<Link
-href="/login/dashboard/payments-integrations"
-className="text-yellow-400 hover:underline"
->
-Payments & Integrations
-</Link>.
+Payout tracking is not active. Autoaffi does not pay commissions on a fixed day, and this page is not a connected payment account.
 </p>
 </div>
 

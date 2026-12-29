@@ -43,6 +43,25 @@ export default function DashboardCard({
       ? "Requires Pro"
       : "Requires Elite";
 
+  if (comingSoon) {
+    return (
+      <div
+        className="group relative flex h-full flex-col rounded-2xl border border-slate-800 bg-slate-900/40 p-4 opacity-80"
+        aria-disabled="true"
+      >
+        <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] uppercase tracking-[0.16em] text-slate-400">{planLabel}</span>
+          <span className="rounded-full border border-amber-400/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-300">
+            Coming soon
+          </span>
+        </div>
+        <h3 className="mb-1 text-sm font-semibold text-slate-50">{title}</h3>
+        <p className="mb-3 text-[13px] leading-snug text-slate-300">{description}</p>
+        <p className="text-[12px] text-amber-200">Not available yet. This card does not open a page.</p>
+      </div>
+    );
+  }
+
   return (
     <Link
       href={locked ? "#" : href}

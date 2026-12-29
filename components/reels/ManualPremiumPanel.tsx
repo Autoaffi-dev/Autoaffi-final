@@ -19,6 +19,7 @@ interface Props {
   setLetAutoPickImages: (v: boolean) => void;
 
   videoLength: number; // for the “Fill remainder with AI media” logic
+  fileFieldEpoch?: number;
 }
 
 export default function ManualPremiumPanel({
@@ -29,6 +30,7 @@ export default function ManualPremiumPanel({
   letAutoPickImages,
   setLetAutoPickImages,
   videoLength,
+  fileFieldEpoch = 0,
 }: Props) {
   // -----------------------------
   // FILE HANDLERS
@@ -107,6 +109,7 @@ export default function ManualPremiumPanel({
           <ImageIcon className="w-6 h-6 text-emerald-300 mx-auto" />
           <span className="text-gray-300 text-sm">Click to upload images</span>
           <input
+            key={`images-${fileFieldEpoch}`}
             type="file"
             accept="image/*"
             className="hidden"
@@ -149,6 +152,7 @@ export default function ManualPremiumPanel({
           <VideoIcon className="w-7 h-7 text-blue-300 mx-auto" />
           <span className="text-gray-300 text-sm">Click to upload short video clips</span>
           <input
+            key={`videos-${fileFieldEpoch}`}
             type="file"
             accept="video/mp4,video/webm"
             className="hidden"

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireUserId } from "@/lib/auth/server";
+import { requireProDashboard } from "@/lib/billing/requireProDashboard";
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -19,6 +20,8 @@ export async function GET(
 ) {
   try {
     const userId = await requireUserId(req);
+    const plan = await requireProDashboard(req);
+    if (!plan.ok) return plan.response;
     const { id } = await params;
     const supabase = getAdminSupabase();
 

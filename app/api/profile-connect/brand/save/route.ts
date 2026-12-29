@@ -2,64 +2,104 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 import { requireUserId } from "@/lib/auth/server";
+import { applyBrandProfilePatch, type BrandProfile } from "@/lib/dashboard/brandProfilePatch";
 
 const supabase = createClient(
   process.env.SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 );
 
-async function getUserId(req: Request): Promise<string> {
-  return requireUserId(req);
-}
-
 export async function POST(req: Request) {
   try {
-    const userId = await getUserId(req);
-    const body = await req.json();
-
-    const niche = body.niche?.trim() || null;
-    const audience = body.audience?.trim() || null;
-    const outcome = body.outcome?.trim() || null;
-    const locale = body.locale?.trim() || "en";
-    const tone = body.tone?.trim() || "friendly";
-
-    if (!["friendly", "direct", "premium"].includes(tone)) {
+    const userId = await requireUserId(req);
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    void body.userId;
+    const editorUserId = typeof body.editorUserId === "string" ? body.editorUserId.trim() : "";
+    if (!editorUserId || editorUserId !== userId) {
       return NextResponse.json(
-        { ok: false, error: "Invalid tone" },
-        { status: 400 }
+        { ok: false, error: "EDITOR_SESSION_MISMATCH" },
+        { status: 409 }
       );
     }
 
-    const { data, error } = await supabase
+    const existingRes = await supabase
       .from("user_brand_profile")
-      .upsert(
-        {
-          user_id: userId,
-          niche,
-          audience,
-          outcome,
-          locale,
-          tone,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id" }
-      )
       .select("*")
-      .single();
+      .eq("user_id", userId)
+      .maybeSingle();
 
-    if (error) throw error;
+    if (existingRes.error) {
+      return NextResponse.json(
+        { ok: false, error: "BRAND_PROFILE_UNAVAILABLE" },
+        { status: 503 }
+      );
+    }
 
-    return NextResponse.json({
-      ok: true,
-      brand_profile: data,
-    });
-  } catch (e: any) {
+    const existing = (existingRes.data as BrandProfile | null) ?? null;
+    const expected = typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : null;
+    if (expected && existing?.updated_at && expected !== existing.updated_at) {
+      return NextResponse.json(
+        { ok: false, error: "BRAND_PROFILE_CONFLICT", brand_profile: existing },
+        { status: 409 }
+      );
+    }
+    if (!expected && existing?.updated_at) {
+      return NextResponse.json(
+        { ok: false, error: "BRAND_PROFILE_CONFLICT", brand_profile: existing },
+        { status: 409 }
+      );
+    }
+
+    const patched = applyBrandProfilePatch(existing, userId, body, new Date().toISOString());
+    if (!patched.ok) {
+      return NextResponse.json({ ok: false, error: patched.error }, { status: 400 });
+    }
+
+    if (!existing) {
+      const inserted = await supabase
+        .from("user_brand_profile")
+        .insert(patched.profile)
+        .select("*")
+        .single();
+      if (inserted.error || !inserted.data) {
+        const raced = await supabase.from("user_brand_profile").select("*").eq("user_id", userId).maybeSingle();
+        return NextResponse.json(
+          { ok: false, error: "BRAND_PROFILE_CONFLICT", brand_profile: raced.data },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json({ ok: true, brand_profile: inserted.data });
+    }
+
+    const updated = await supabase
+      .from("user_brand_profile")
+      .update(patched.profile)
+      .eq("user_id", userId)
+      .eq("updated_at", existing.updated_at)
+      .select("*")
+      .maybeSingle();
+
+    if (updated.error) {
+      return NextResponse.json(
+        { ok: false, error: "BRAND_PROFILE_UNAVAILABLE" },
+        { status: 503 }
+      );
+    }
+    if (!updated.data) {
+      const current = await supabase.from("user_brand_profile").select("*").eq("user_id", userId).maybeSingle();
+      return NextResponse.json(
+        { ok: false, error: "BRAND_PROFILE_CONFLICT", brand_profile: current.data },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({ ok: true, brand_profile: updated.data });
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : "";
+    const unauthorized = message === "UNAUTHORIZED";
     return NextResponse.json(
-      {
-        ok: false,
-        error: e?.message || "Failed to save brand profile",
-      },
-      { status: 401 }
+      { ok: false, error: unauthorized ? "UNAUTHORIZED" : "BRAND_PROFILE_SAVE_FAILED" },
+      { status: unauthorized ? 401 : 500 }
     );
   }
 }

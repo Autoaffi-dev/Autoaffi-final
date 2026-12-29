@@ -23,9 +23,17 @@ describe("at a glance counts", () => {
     assert.deepEqual(postsPublishedRead(), { status: "unavailable" });
   });
 
-  it("counts only verified social and offer reads and never completes the third step", () => {
+  it("counts verified social and offer reads and completes the third step only from a saved draft", () => {
     assert.deepEqual(
       verifiedStartSteps({ status: "ready", count: 2 }, { status: "ready", count: 1 }),
+      { status: "ready", count: 2 }
+    );
+    assert.deepEqual(
+      verifiedStartSteps({ status: "ready", count: 2 }, { status: "ready", count: 1 }, { status: "ready", count: 1 }),
+      { status: "ready", count: 3 }
+    );
+    assert.deepEqual(
+      verifiedStartSteps({ status: "ready", count: 2 }, { status: "ready", count: 1 }, { status: "unavailable" }),
       { status: "ready", count: 2 }
     );
     assert.deepEqual(

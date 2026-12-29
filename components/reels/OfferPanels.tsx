@@ -190,7 +190,6 @@ export default function OfferPanels({
                   key={p.id}
                   onClick={() => {
                     if (unavailable) return;
-                    setSelectedProduct(p);
                     generateAffiliateLinkForProduct(p.id);
                   }}
                   className={`p-3 rounded-xl border transition ${

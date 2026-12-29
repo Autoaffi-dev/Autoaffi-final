@@ -10,6 +10,7 @@ import {
   Settings2,
   Sparkles,
 } from "lucide-react";
+import BrandProfileFields from "../_components/BrandProfileFields";
 
 const FREQUENCIES = [
   { value: "manual", label: "Manual only" },
@@ -57,6 +58,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </motion.header>
+
+      <BrandProfileFields />
 
       <div className="grid gap-6 xl:grid-cols-[0.95fr_1.05fr]">
         <motion.section

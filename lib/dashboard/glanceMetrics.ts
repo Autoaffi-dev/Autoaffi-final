@@ -19,12 +19,16 @@ export function postsPublishedRead(): GlanceRead {
   return { status: "unavailable" };
 }
 
-/** Steps one and two follow verified reads. Created content is not counted. */
-export function verifiedStartSteps(socials: GlanceRead, offers: GlanceRead): GlanceRead {
-  if (socials.status === "loading" || offers.status === "loading") return { status: "loading" };
+/** Steps follow verified reads. A saved draft can complete step three. */
+export function verifiedStartSteps(socials: GlanceRead, offers: GlanceRead, drafts?: GlanceRead): GlanceRead {
+  if (socials.status === "loading" || offers.status === "loading" || drafts?.status === "loading") {
+    return { status: "loading" };
+  }
   if (socials.status !== "ready" || offers.status !== "ready") return { status: "error" };
+  if (drafts && drafts.status !== "ready" && drafts.status !== "unavailable") return { status: "error" };
+  const draftDone = drafts?.status === "ready" && drafts.count > 0 ? 1 : 0;
   return {
     status: "ready",
-    count: (socials.count > 0 ? 1 : 0) + (offers.count > 0 ? 1 : 0),
+    count: (socials.count > 0 ? 1 : 0) + (offers.count > 0 ? 1 : 0) + draftDone,
   };
 }

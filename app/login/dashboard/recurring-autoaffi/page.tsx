@@ -109,7 +109,7 @@ export default function RecurringAutoaffiPage() {
 
 // Etsy shop URL (byt till din riktiga när du vill)
 const etsyShopUrl = useMemo(() => {
-  return (process.env.NEXT_PUBLIC_ETSY_SHOP_URL || "[https://www.etsy.com").trim();
+  return (process.env.NEXT_PUBLIC_ETSY_SHOP_URL || "https://www.etsy.com").trim();
 }, []);
 
 

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import DailyPostDeliveryCard from "./DailyPostDeliveryCard";
+import { stockholmWeekKey } from "@/lib/dashboard/stockholmTime";
 
 interface WeeklyFocusProps {
   creatorMode: "beginner" | "consistent" | "growth" | null;
@@ -29,12 +30,7 @@ async function copyText(text: string) {
 }
 
 function getISOWeekNumber(d = new Date()) {
-  const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const dayNum = date.getUTCDay() || 7;
-  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil((((date as any) - (yearStart as any)) / 86400000 + 1) / 7);
-  return weekNo;
+  return Number(stockholmWeekKey(d).slice(-2));
 }
 
 function contentCoachBlueprintBeastV2(plan: "none" | "basic" | "pro" | "elite") {
@@ -242,7 +238,7 @@ export default function WeeklyFocus({ creatorMode, plan }: WeeklyFocusProps) {
     window.setTimeout(() => setCopied(false), 1200);
   }
 
-  const weekLabel = weekly?.weekKey ?? `Week ${getISOWeekNumber(new Date())}`;
+  const weekLabel = weekly?.weekKey ?? stockholmWeekKey(new Date());
 
   if (!creatorMode) return null;
 

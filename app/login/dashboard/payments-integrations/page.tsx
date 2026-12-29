@@ -6,17 +6,17 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 const MOCK_INTEGRATIONS = [
 {
 name: "Stripe",
-status: "Connected",
+status: "Example only",
 lastSync: "2025-11-09 12:45",
 details: "Handles subscriptions, billing, and user payouts.",
-paymentMethod: "Visa •••• 4242",
+paymentMethod: "Example card, not connected",
 },
 {
 name: "MyLead",
-status: "Connected",
+status: "Example only",
 lastSync: "2025-11-09 11:22",
 details: "Tracks affiliate leads and conversions.",
-paymentMethod: "Auto via Stripe Connect",
+paymentMethod: "Example method, not connected",
 },
 {
 name: "CPAlead",
@@ -70,8 +70,8 @@ Payments & Integrations
 </h1>
 <p className="max-w-2xl text-sm md:text-base text-slate-600">
 This whole page is example data, not your account. The names, dates,
-amounts and Connected labels below are a demonstration. Autoaffi does not
-sync these balances. Stripe billing stays in the Billing control.
+amounts and status labels below are a demonstration. No card is connected.
+Autoaffi does not sync these balances. Stripe billing stays in the Billing control.
 </p>
 </motion.header>
 
@@ -98,7 +98,7 @@ sync these balances. Stripe billing stays in the Billing control.
 <td className="py-2 pr-4">
 <span
 className={`inline-flex rounded-full px-2 py-0.5 text-[11px] ${
-i.status === "Connected"
+i.status === "Example only"
 ? "bg-emerald-50 text-emerald-700"
 : i.status === "Pending"
 ? "bg-amber-50 text-amber-700"

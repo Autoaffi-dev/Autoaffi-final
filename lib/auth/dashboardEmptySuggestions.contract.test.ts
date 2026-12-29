@@ -68,7 +68,7 @@ describe("dashboard empty trend and suggestion states", () => {
     assert.equal(dashboard.match(/href="\/login\/dashboard\/smart-suggestions"/g)?.length, 1);
     assert.doesNotMatch(dashboard, /Smart Suggestions List/);
     assert.match(dashboard, /Autoaffi does not contact anyone for you/);
-    assert.match(dashboard, /verifiedStartSteps\(socialCount, offerCount\)/);
+    assert.match(dashboard, /verifiedStartSteps\(socialCount, offerCount, draftCount\)/);
     assert.doesNotMatch(dashboard, /autoaffi_start_steps/);
     assert.match(plan, /return contentCreated/);
     assert.doesNotMatch(plan, /markStepCompleted/);

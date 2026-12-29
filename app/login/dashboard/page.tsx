@@ -15,6 +15,7 @@ import WeeklyFocus from "./_components/WeeklyFocus";
 import AtAGlance from "./_components/AtAGlance";
 import GrowthPlan from "./_components/GrowthPlan";
 import PlanStrip from "./_components/PlanStrip";
+import NextStepCard from "./_components/NextStepCard";
 import ConsistencyText from "./_components/ConsistencyText";
 import LeadEngineCard from "./_components/LeadEngineCard";
 
@@ -170,6 +171,7 @@ export default function DashboardPage() {
   const [welcomeNeedsTap, setWelcomeNeedsTap] = useState(false);
   const [socialCount, setSocialCount] = useState<GlanceRead>({ status: "loading" });
   const [offerCount, setOfferCount] = useState<GlanceRead>({ status: "loading" });
+  const [draftCount, setDraftCount] = useState<GlanceRead>({ status: "loading" });
   const [recurringCount, setRecurringCount] = useState<GlanceRead>({ status: "loading" });
 
   const [showRecommendations, setShowRecommendations] = useState(false);
@@ -328,6 +330,24 @@ export default function DashboardPage() {
       }
     }
 
+    async function loadDrafts() {
+      try {
+        const response = await fetch("/api/dashboard/next-step", { cache: "no-store" });
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; savedDraftCount?: unknown; draftStorage?: string; error?: string } | null;
+        if (response.status === 503 || body?.draftStorage === "unavailable") {
+          if (!cancelled) setDraftCount({ status: "unavailable" });
+          return;
+        }
+        if (!response.ok || typeof body?.savedDraftCount !== "number") {
+          if (!cancelled) setDraftCount({ status: "error" });
+          return;
+        }
+        if (!cancelled) setDraftCount({ status: "ready", count: body.savedDraftCount });
+      } catch {
+        if (!cancelled) setDraftCount({ status: "error" });
+      }
+    }
+
     async function loadRecurring() {
       try {
         const response = await fetch("/api/recurring/platforms", { cache: "no-store" });
@@ -345,6 +365,7 @@ export default function DashboardPage() {
 
     void loadSocials();
     void loadOffers();
+    void loadDrafts();
     void loadRecurring();
     return () => {
       cancelled = true;
@@ -645,8 +666,6 @@ export default function DashboardPage() {
     el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  const showCreatorMeta = creatorMode !== null;
-
   // ONBOARDING FLOW CONTROLLER
   const flow = OnboardingFlow({
     stage: tourStage,
@@ -663,7 +682,7 @@ export default function DashboardPage() {
   return (
     <main className="relative min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-50">
       {/* HEADER */}
-      <DashboardHeader heroIntro={heroIntro} isReturningUser />
+      <DashboardHeader heroIntro={heroIntro} isReturningUser={tourCompleted} />
 
       {/* ✅ AI VOICE (AUDIO ONLY) */}
       {booted && ["welcome", "persona", "path", "spotlight", "final-steps", "complete"].includes(tourStage) && (
@@ -727,6 +746,10 @@ export default function DashboardPage() {
       {/* PLAN STRIP */}
       <PlanStrip view={entitlement} beginnerHoursLeft={beginnerHoursLeft} />
 
+      <div className="mx-auto max-w-6xl px-4">
+        <NextStepCard />
+      </div>
+
       {/* CONSISTENCY TEXT */}
       <ConsistencyText creatorMode={creatorMode} />
 
@@ -737,29 +760,26 @@ export default function DashboardPage() {
       <LeadEngineCard />
 
       {/* ✅ AT A GLANCE */}
-      {showCreatorMeta && (
-        <AtAGlance
-          socials={socialCount}
-          offers={offerCount}
-          recurring={recurringCount}
-          recurringLabel="Active Recurring Platforms"
-          posts={postsPublishedRead()}
-          steps={verifiedStartSteps(socialCount, offerCount)}
-        />
-      )}
+      <AtAGlance
+        socials={socialCount}
+        offers={offerCount}
+        recurring={recurringCount}
+        recurringLabel="Active Recurring Platforms"
+        posts={postsPublishedRead()}
+        steps={verifiedStartSteps(socialCount, offerCount, draftCount)}
+      />
 
       {/* WEEKLY FOCUS */}
       <WeeklyFocus creatorMode={creatorMode} plan={featurePlan ?? "none"} />
 
       {/* GROWTH PLAN */}
-      {creatorMode && (
-        <GrowthPlan
+      <GrowthPlan
           creatorMode={creatorMode}
           socialReady={socialCount.status === "ready"}
           socialCount={socialCount.status === "ready" ? socialCount.count : 0}
           offersReady={offerCount.status === "ready"}
           offersCount={offerCount.status === "ready" ? offerCount.count : 0}
-          contentCreated={false}
+          contentCreated={draftCount.status === "ready" && draftCount.count > 0}
           // ✅ FIX: Tour 2 ska synas även när du är i "final-steps" (det är då Growth Plan visas)
           showContinueTour={!advancedTourDone && (tourStage === "off" || tourStage === "final-steps")}
           onContinueTour={startAdvancedTour}
@@ -780,8 +800,7 @@ export default function DashboardPage() {
             if (step === 2) window.location.href = "/login/dashboard/affiliate";
             if (step === 3) window.location.href = "/login/dashboard/content-optimizer/posts";
           }}
-        />
-      )}
+      />
 
       {/* MAIN WRAPPER */}
       <div className="mx-auto max-w-6xl px-4 py-10 md:py-14">
@@ -954,7 +973,7 @@ export default function DashboardPage() {
               title="Smart Suggestions"
               badge="Pro"
               href="/login/dashboard/smart-suggestions"
-              description="Verified people, groups and pages appear here when they exist. Autoaffi does not contact anyone for you."
+              description="Verified groups to request and pages to follow appear here when they exist. Autoaffi does not contact anyone for you."
               points={["No invented profiles", "No invented groups", "No automatic contact"]}
             />
 

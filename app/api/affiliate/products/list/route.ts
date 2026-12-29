@@ -36,6 +36,11 @@ export async function GET(req: Request) {
       return jsonNoStore({ ok: true, count });
     }
 
+    const offerId = (url.searchParams.get("id") || "").trim() || null;
+    if (offerId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(offerId)) {
+      return jsonNoStore({ ok: false, error: "INVALID_OFFER_ID" }, { status: 400 });
+    }
+
     const limit = Math.max(
       1,
       Math.min(Number(url.searchParams.get("limit") || 200), 500)
@@ -90,6 +95,7 @@ export async function GET(req: Request) {
       .order("created_at", { ascending: false })
       .limit(limit);
 
+    if (offerId) qb = qb.eq("id", offerId);
     if (source) qb = qb.eq("source", source);
 
     if (q) {
