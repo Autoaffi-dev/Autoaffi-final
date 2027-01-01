@@ -16,6 +16,7 @@ SOCK = os.environ.get("AUTOAFFI_SQL_SOCK", "/tmp/autoaffi-1d-kontroll11-sock")
 PORT = os.environ.get("AUTOAFFI_SQL_PORT", "55466")
 CREATED_DRAFTS = []
 CREATED_OFFERS = []
+PREEXISTING_OFFERS = set()
 USER_A = "11111111-1111-4111-8111-111111111111"
 USER_B = "22222222-2222-4222-8222-222222222222"
 OUTSIDE = "99999999-9999-4999-8999-999999999999"
@@ -151,7 +152,7 @@ def remember_draft(draft_id, user_id):
 
 
 def remember_offer(offer_id, user_id):
-    if not offer_id:
+    if not offer_id or offer_id in PREEXISTING_OFFERS:
         return
     owner = psql(f"select user_id from user_offers where id='{offer_id}'")
     if owner == user_id and offer_id not in CREATED_OFFERS:
@@ -1385,6 +1386,8 @@ def main():
       returning id;
     """)
     note("UNRELATED planted draft=" + unrelated_draft + " offer=" + unrelated_offer)
+    preexisting = psql("select id from user_offers")
+    PREEXISTING_OFFERS.update(item for item in preexisting.splitlines() if item)
     status, body = api("/api/products/search?q=camera&limit=5", token_a)
     note("SEARCH " + str(status))
     if status != 200:

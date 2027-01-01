@@ -8,7 +8,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 
 describe("package 1d kontroll 12 mounted behavior", () => {
   it("invalidates an older reload as soon as a replace is confirmed", () => {
-    const bar = fs.readFileSync(path.join(root, "app/login/dashboard/_components/SaveDraftBar.tsx"), "utf8");
+    const bar = fs.readFileSync(path.join(root, "app/login/dashboard/_components/SaveDraftBar.tsx"), "utf8").replace(/\r\n/g, "\n");
     assert.match(bar, /editorAlive\.current = true/);
     assert.match(bar, /reloadSeq\.current \+= 1;\n    saveSeq\.current \+= 1;\n    void save\(false, true\)/);
     assert.match(bar, /Check saved draft/);

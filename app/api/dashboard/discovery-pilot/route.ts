@@ -47,6 +47,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ok: true,
       pilot: true,
+      userId: plan.userId,
       niche,
       audience,
       items,
@@ -66,6 +67,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     ok: true,
     pilot: true,
+    userId: plan.userId,
     niche,
     audience,
     items: items.map((item) => ({
@@ -84,10 +86,14 @@ export async function POST(req: Request) {
   }
   const plan = await requireProDashboard(req);
   if (!plan.ok) return plan.response;
-  const body = (await req.json().catch(() => ({}))) as { itemId?: string; action?: string };
+  const body = (await req.json().catch(() => ({}))) as { itemId?: string; action?: string; editorUserId?: string };
   const itemId = String(body.itemId || "").trim();
+  const editorUserId = typeof body.editorUserId === "string" ? body.editorUserId.trim() : "";
   if (!itemId || (body.action !== "hide" && body.action !== "save" && body.action !== "report" && body.action !== "decline")) {
     return NextResponse.json({ ok: false, error: "INVALID_ACTION" }, { status: 400, headers: NO_STORE });
+  }
+  if (!editorUserId || editorUserId !== plan.userId) {
+    return NextResponse.json({ ok: false, error: "EDITOR_SESSION_MISMATCH" }, { status: 409, headers: NO_STORE });
   }
   if (body.action !== "decline") pilotMark(plan.userId, itemId, body.action);
   return NextResponse.json({ ok: true }, { headers: NO_STORE });

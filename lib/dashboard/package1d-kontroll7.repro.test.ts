@@ -37,7 +37,7 @@ describe("package 1d kontroll 7 product choice", () => {
 
 describe("package 1d kontroll 7 conflict and copy", () => {
   it("clears the local conflict after a confirmed save and reuses one copy key", () => {
-    const bar = read("app/login/dashboard/_components/SaveDraftBar.tsx");
+    const bar = read("app/login/dashboard/_components/SaveDraftBar.tsx").replace(/\r\n/g, "\n");
     assert.match(bar, /setConflict\(false\);\n      if \(asCopy\)/);
     assert.match(bar, /pendingCopyKey/);
     assert.match(bar, /The copy result is unclear/);

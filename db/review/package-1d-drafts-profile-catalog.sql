@@ -4,15 +4,13 @@
 --   user_offers.id is the saved offer key.
 --   No automatic migration runs this file.
 -- Authoritative production catalog: data/catalog/production.json.
--- discovery_catalog_items is unused review text and is not a second live store.
--- Intended rights:
---   authenticated owners may select their own drafts and hidden rows.
---   insert/update/delete of drafts goes through the server.
---   customers cannot change user_id, version, offer_state or offer_link directly.
--- Rollback: keep user_content_drafts. Stop reading the new routes.
--- Do not drop draft tables as a normal app rollback.
+-- Only for a fresh installation. Abort the whole transaction on any collision.
+-- Server routes scope reads and writes to the authenticated account.
+-- Rollback: stop using the routes and retain both tables and all saved work.
 
-create table if not exists public.user_content_drafts (
+begin;
+
+create table public.user_content_drafts (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null,
   client_draft_key text not null,
@@ -29,7 +27,7 @@ create table if not exists public.user_content_drafts (
   unique (user_id, client_draft_key)
 );
 
-create table if not exists public.discovery_catalog_hidden (
+create table public.discovery_catalog_hidden (
   user_id uuid not null,
   item_id text not null,
   created_at timestamptz not null default now(),
@@ -39,11 +37,18 @@ create table if not exists public.discovery_catalog_hidden (
 alter table public.user_content_drafts enable row level security;
 alter table public.discovery_catalog_hidden enable row level security;
 
+-- Default table grants can include TRUNCATE, which bypasses row policies.
+revoke all privileges on table public.user_content_drafts, public.discovery_catalog_hidden
+  from public, anon, authenticated, service_role;
+grant select on table public.user_content_drafts, public.discovery_catalog_hidden
+  to authenticated;
+grant select, insert, update on table public.user_content_drafts, public.discovery_catalog_hidden
+  to service_role;
+
 create policy user_content_drafts_owner_select on public.user_content_drafts
-  for select using (auth.uid() = user_id);
+  for select to authenticated using ((select auth.uid()) = user_id);
 
 create policy discovery_catalog_hidden_owner_select on public.discovery_catalog_hidden
-  for select using (auth.uid() = user_id);
+  for select to authenticated using ((select auth.uid()) = user_id);
 
-revoke all on public.user_content_drafts from public;
-revoke all on public.discovery_catalog_hidden from public;
+commit;

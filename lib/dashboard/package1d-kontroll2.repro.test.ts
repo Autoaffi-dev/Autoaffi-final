@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { draftSnapshotKey, shouldAcceptSaveResponse } from "./draftSaveState";
 
@@ -9,7 +10,7 @@ const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
 
 async function loadOptional(rel: string) {
   try {
-    return await import(path.join(root, rel));
+    return await import(pathToFileURL(path.join(root, rel)).href);
   } catch {
     return null;
   }
